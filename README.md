@@ -81,11 +81,23 @@ python3 scripts/run_pickup.py --check
 
 ### 4. 运行一次抓取
 
+在图形桌面的终端运行以下命令。默认任务为 `general_pickup`，参数为 `--seed 0 --layout 10 --gpu 0`。
+
 ```bash
-python3 scripts/run_pickup.py --task general_pickup --seed 0 --layout 10 --gpu 0
+python3 scripts/run_pickup.py
 ```
 
-启动器创建指向本项目 RuaHarness 的相对链接，加载本地权重，等待两个服务就绪，再启动无窗口仿真。模型在执行过程中生成 Python 代码，请使用普通用户运行。结束或按 Ctrl+C 后，启动器会清理自己启动的服务。
+启动器创建指向本项目 RuaHarness 的相对链接，加载本地权重，等模型和 SAM3 就绪后打开 Isaac Sim 窗口。场景加载完成后，视角会对准桌面和双臂。模型生成代码时，窗口可以刷新，机械臂保持当前姿势。任务结束后窗口自动关闭。
+
+在没有桌面显示的服务器上，或只想看终端时，使用无窗口模式。
+
+```bash
+python3 scripts/run_pickup.py --headless
+```
+
+两种模式都保存相机录像，终端用横线分隔每一轮。发出模型请求时先打印生成提示，收到整轮回复后显示 Qwen 的文字和 Python 代码。执行时逐项显示实际调用的 `robot.*` 工具、SAM3 分割结果、用时和仿真步数。工具调用取决于执行中走到的代码分支。超长内容在终端中截断，完整代码保存在 `cells/`。
+
+模型在执行过程中生成 Python 代码，请使用普通用户运行。结束或按 Ctrl+C 后，启动器会清理自己启动的服务。
 
 - 仅检查模型服务用 `python3 scripts/run_pickup.py --services-only`，检查完成后自动退出。
 - 本地端口默认为 18080 和 18300。端口忙时可以传入 `--model-port 18081 --sam3-port 18301`。

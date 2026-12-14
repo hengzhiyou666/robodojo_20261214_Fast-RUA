@@ -81,6 +81,10 @@ def _close_out(env: Any) -> None:
 
 def eval_one_episode(TASK_ENV: Any, model_client: Any) -> None:
     model_client.call(func_name="reset")
+    gui = os.environ.get("HEADLESS") == "0"
+    if gui:
+        # Frame the two arms and table in the viewport. Observation cameras stay fixed.
+        TASK_ENV.sim.sim.set_camera_view(eye=(0.85, 1.1, 1.6), target=(0.0, -0.15, 0.87))
     TASK_ENV._rua_harness_timing = {"simulator_s": 0.0, "physics_s": 0.0,
                                     "observation_s": 0.0, "recording_s": 0.0}
     counters = TASK_ENV._rua_harness_timing
@@ -119,6 +123,8 @@ def eval_one_episode(TASK_ENV: Any, model_client: Any) -> None:
             model_client.call(func_name="update_obs", obs=obs)
             answer = model_client.call(func_name="get_action")
             while _is_wait(answer):
+                if gui:
+                    TASK_ENV.render()  # Update the window without advancing physics.
                 answer = model_client.call(func_name="get_action")
             if not answer:
                 break

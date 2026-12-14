@@ -38,6 +38,9 @@ class PolicyHost:
     def __init__(self, cfg: dict[str, Any]):
         self.cfg = dict(cfg or {})
         self.poll_s = float(self.cfg.get("poll_s") or 20.0)
+        if os.environ.get("HEADLESS") == "0":
+            # Give the simulator time to process window events during inference.
+            self.poll_s = min(self.poll_s, 0.1)
         self.wrap_up_s = float(self.cfg.get("wrap_up_s") or 30.0)
         root = Path(os.environ.get("RUA_HARNESS_RESULT_DIR") or self.cfg.get("result_dir") or "results").expanduser()
         self.result_dir = root if root.is_absolute() else RUA_HARNESS_ROOT / root

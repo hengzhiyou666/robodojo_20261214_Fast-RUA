@@ -79,6 +79,7 @@ class RoboDojoSession(Session):
         return self.bridge.verdict
 
     def dispatch(self, name: str, args: tuple, kwargs: dict) -> Any:
+        self.rec.event({"kind": "robot_call_start", "name": name, "dry_run": kwargs.get("dry_run") is True})
         return self.host.dispatch(name, args, kwargs)
 
     def timing(self) -> dict[str, float]:

@@ -158,7 +158,6 @@ while : ; do
     --additional_info "$additional_info" \
     --seed "$seed" \
     --host "$host" \
-    --headless \
     "${extra_args[@]}" \
     "$@"
   rc=$?

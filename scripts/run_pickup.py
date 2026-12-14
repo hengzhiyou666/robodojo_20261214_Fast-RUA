@@ -14,6 +14,11 @@ import time
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
+if __package__:
+    from .pickup_progress import Progress, section
+else:
+    from pickup_progress import Progress, section
+
 ROOT = Path(__file__).resolve().parents[1]
 FAST = ROOT / "0_Fast-RUA"
 H = FAST / "harness"
@@ -54,7 +59,9 @@ def preflight(a):
     accepted = SIM / "lib/python3.11/site-packages/isaacsim/kit/EULA_ACCEPTED"
     if not a.services_only and not accepted.is_file() and os.getenv("OMNI_KIT_ACCEPT_EULA") != "YES":
         raise RuntimeError("Review the Isaac Sim EULA first. See README for the opt-in step.")
-    print(f"Preflight passed: {a.task}, seed {a.seed}, layout {a.layout}", flush=True)
+    if not (a.check or a.services_only or a.headless or os.getenv("DISPLAY")):
+        raise RuntimeError("未检测到桌面显示器。请在图形桌面的终端运行，或加 --headless 使用无窗口模式。")
+    print(f"[检查通过] {a.task}  ·  种子 {a.seed}  ·  布局 {a.layout}", flush=True)
 
 
 def stop(proc):
@@ -80,7 +87,9 @@ def main(a):
     name = f"fast_rua_4b_{a.task}_s{a.seed}_l{a.layout}_{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
     out = FAST / "runs" / name
     out.mkdir(parents=True)
-    print("Run:", out, flush=True)
+    section("启动模型服务")
+    print("[运行目录]", out, flush=True)
+    print("[加载] Fast-RUA-4B-SFT（Qwen3.5）和 SAM3…", flush=True)
     env = os.environ.copy()
     for key in list(env):
         if key.startswith("RUA_HARNESS_") or key.lower() in {
@@ -91,6 +100,7 @@ def main(a):
     env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1",
                HF_HUB_DISABLE_TELEMETRY="1", RUA_HARNESS_ENV=str(ROOT / "scripts/env.sh"),
                RUA_HARNESS_RESULT_DIR=str(out / "results"), ROBODOJO_RUN_ID=name,
+               HEADLESS="1" if a.headless else "0", LIVESTREAM="0",
                MODEL_PORT=str(a.model_port), SAM3_PORT=str(a.sam3_port),
                TMPDIR=str(out / "tmp"), NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
     (out / "tmp").mkdir()
@@ -110,16 +120,17 @@ def main(a):
                             env={**env, "CUDA_VISIBLE_DEVICES": str(a.gpu)}, start_new_session=True,
                             stdout=log, stderr=sp.STDOUT, stdin=sp.DEVNULL)
             stack.callback(stop, proc)
-            running.append((proc, port, logfile))
+            running.append((proc, port, logfile, label))
         deadline = time.monotonic() + 600
-        for proc, port, logfile in running:
+        for proc, port, logfile, label in running:
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     raise RuntimeError(f"Service exited. See {logfile}")
                 try:
                     with HTTP.open(f"http://127.0.0.1:{port}/health", timeout=3) as resp:
                         if resp.status == 200:
-                            print(f"Ready on 127.0.0.1:{port}", flush=True)
+                            service = "Qwen" if label == "model-server" else "SAM3"
+                            print(f"[就绪] {service}  ·  127.0.0.1:{port}", flush=True)
                             break
                 except (URLError, OSError):
                     time.sleep(1)
@@ -127,23 +138,30 @@ def main(a):
                 raise RuntimeError(f"Startup timed out. See {logfile}")
         if a.services_only:
             return
+        section("启动 Isaac Sim")
+        mode = "无窗口模式" if a.headless else "窗口模式"
+        print(f"[仿真] {mode}，正在加载场景和相机…", flush=True)
+        progress = Progress(out / "results")
         episode = sp.Popen(["bash", str(H / "scripts/run_one.sh"), a.task, str(a.seed), str(a.layout),
                             str(a.gpu), "1", name], cwd=FAST, env=env, start_new_session=True)
         stack.callback(stop, episode)
         while episode.poll() is None:
-            for proc, _, logfile in running:
+            progress.update()
+            for proc, _, logfile, _ in running:
                 if proc.poll() is not None:
                     raise RuntimeError(f"Service exited. See {logfile}")
-            time.sleep(1)
+            time.sleep(0.1)
+        progress.update()
         if episode.returncode != 0:
             raise RuntimeError(f"RoboDojo failed. See {H / 'logs' / (name + '.log')}")
     files = list((out / "results").glob("*/result.json"))
     if len(files) != 1:
         raise RuntimeError(f"Expected one recorded episode, found {len(files)}. See {H/'logs'/(name+'.log')}")
     result = json.loads(files[0].read_text())
+    section("任务成功" if result.get("success") is True else "任务未成功")
     keys = ("task", "seed", "layout", "success", "step", "turns", "seconds", "errors")
     print(json.dumps({k:result.get(k) for k in keys}, indent=2))
-    print("Result:", files[0])
+    print("[结果文件]", files[0])
     if (result.get("task"), result.get("seed"), result.get("layout")) != (a.task, a.seed, a.layout):
         raise RuntimeError("Unexpected episode ID.")
     if result.get("success") is not True:
@@ -154,6 +172,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--check", action="store_true", help="Check local paths and ports, then exit")
     ap.add_argument("--services-only", action="store_true", help="Load both models, probe health and exit")
+    ap.add_argument("--headless", action="store_true", help="无窗口运行 Isaac Sim（默认打开仿真窗口）")
     ap.add_argument("--task", default="general_pickup")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--layout", type=int, default=10)

@@ -224,6 +224,7 @@ class Episode:
         self.conv.user(text, pictures)
         self.rec.write_text("prompt.md", self.conv.messages[0]["content"] + "\n\n" + text)
         self.rec.event({"kind": "start", "settings": self._settings_record(), "card": self.used,
+                        "instruction": session.instruction,
                         "perception": session.perception})
 
     def _loop(self) -> None:
@@ -244,6 +245,7 @@ class Episode:
             if dropped:
                 self.rec.event({"kind": "pictures_dropped", "numbers": dropped, "total": self.conv.dropped,
                                 "thinking_cleared": self.conv.thinking_cleared})
+            self.rec.event({"kind": "turn_start", "turn": self.turns + 1})
             try:
                 reply = self.gateway.ask(self.conv.wire(), self.tools, deadline=self.deadline,
                                          stop=lambda: self.session.over)
@@ -344,6 +346,7 @@ class Episode:
         number = self.cells
         session = self.session
         before = session.step
+        self.rec.event({"kind": "cell_start", "cell": number, "turn": self.turns, "code": code})
         result = self.kernel.run(code)
         for c in result.calls:
             self.robot_calls[c["name"]] = self.robot_calls.get(c["name"], 0) + 1
@@ -352,6 +355,11 @@ class Episode:
             text = (text.rstrip("\n") + "\n" if text.strip() else "") + result.error
         text = _clip(text.strip("\n") or "(no output)")
         after = session.step
+        # At the terminal step RoboDojo returns a verdict instead of another observation.
+        verdict = (session.verdict or {}) if result.stopped else {}
+        self.rec.event({"kind": "cell_end", "cell": number, "step": verdict.get("step", after),
+                        "limit": session.step_limit, "stopped": result.stopped,
+                        "seconds": round(result.elapsed, 2), "error": result.error})
         moved = after is not None and before is not None and after != before
         status = [f"step {after} of {session.step_limit}" if after is not None else "",
                   f"reply {self.turns} of {self.s.max_turns}"]
