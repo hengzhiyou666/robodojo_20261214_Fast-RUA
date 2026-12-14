@@ -1,0 +1,23 @@
+# Hardware preset: 8 x H100 / H200 80GB per node (Qwen3.8-27B)
+# Rollout: 2 x TP4 replicas per node with Hopper Qwen3.5 kernels + 700 GB LMCache host sidecars
+# Trainer: 1 x FSDP8 / Ulysses SP8 shard group per node with activation offload + streamed AdamW
+gpus_per_node: 8
+tensor_model_parallel_size: 4
+ulysses_sequence_parallel_size: 8
+fsdp_size: 8
+attn_implementation: "{text_config: flash_attention_3, vision_config: flash_attention_2}"
+gradient_checkpointing_retain_attention: false
+enable_activation_offload: true
+# "auto" computes ceil(max_model_len / ulysses_sequence_parallel_size)
+ppo_max_token_len_per_gpu: auto
+use_trtllm_attention: false
+lmcache:
+  enable: true
+  l1_size_gb: 700
+  chunk_size: 784
+transfer_queue_node_resource: trainer
+param_offload: false
+optimizer_offload: true
+optimizer_offload_step: true
+use_liger: true
+standalone_gpu_memory_utilization: 0.85

@@ -1,0 +1,31 @@
+# Fast-RUA SFT configuration for Qwen3.5-9B
+# Default cluster layout: 4 nodes x 8 GPUs (micro_batch=2, grad_accum=1, global_batch=64)
+#
+# Usage:
+#   MODEL_PATH=/path/to/Qwen3.5-9B DATA_DIR=/path/to/action-sft OUTPUT_DIR=./runs/sft-9b \
+#     bash sft/scripts/run_sft_qwen35.sh 9B
+#   # Or customize by copying this YAML and passing CONFIG=/path/to/custom.yaml
+
+model_family: qwen27b
+deepspeed: zero2_qwen27b.json
+
+# Distributed & batch sizing
+nnodes: 4
+nproc_per_node: 8
+micro_batch: 2
+global_batch_size: 64
+
+# Optimization & schedule
+epochs: 2
+lr: 1.0e-5
+lr_scheduler_type: cosine
+warmup_ratio: 0.03
+weight_decay: 0.0
+max_grad_norm: 1.0
+seed: 42
+data_seed: 42
+activation_offload: false
+
+# Sequence length & 50:50 VQA co-training
+max_length: 139264
+teacher_sample_percent: 50

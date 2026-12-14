@@ -1,0 +1,21 @@
+# Hardware preset: 8 x B200 per node (Qwen3.8-27B)
+# Rollout: 4 x TP2 replicas per node on vLLM native prefix cache (TRT-LLM attention)
+# Trainer: 1 x FSDP8 / Ulysses SP8 shard group per node with FlashAttention-4
+gpus_per_node: 8
+tensor_model_parallel_size: 2
+ulysses_sequence_parallel_size: 8
+fsdp_size: 8
+attn_implementation: flash_attention_4
+gradient_checkpointing_retain_attention: true
+enable_activation_offload: false
+# "auto" computes ceil(max_model_len / ulysses_sequence_parallel_size)
+ppo_max_token_len_per_gpu: auto
+use_trtllm_attention: true
+lmcache:
+  enable: false
+transfer_queue_node_resource: rollout
+param_offload: false
+optimizer_offload: true
+optimizer_offload_step: true
+use_liger: true
+standalone_gpu_memory_utilization: 0.85

@@ -1,0 +1,45 @@
+# Fast-RUA Online GRPO RL recipe: LIBERO (4 suites, Panda gripper, native 512x512 cameras)
+# Backbone: Qwen3.8-27B
+#
+# Usage:
+#   WORK_DIR=<work> MODEL=<sft-ckpt> RUN=<run> bash rl/scripts/run_rl_libero.sh
+#   # Customize by copying this YAML and passing CONFIG=/path/to/custom.yaml
+#   # Env vars (e.g. GPU=h100 BATCH=64) and trailing Hydra overrides always take precedence.
+
+bench: libero
+model_recipe: rl/models/qwen3_8_27b.sh
+hardware: b200                    # b200 | h100 | gb300 (see rl/configs/hardware/)
+
+cluster:
+  trainer_nnodes: 2
+  rollout_nnodes: 3
+  libero_servers_per_node: 32
+
+data:
+  train_files: src/fast_rua/envs/rua_harness/configs/libero_all_train.json
+  val_files: src/fast_rua/envs/rua_harness/configs/libero_all_val.json
+  tool_config: src/fast_rua/envs/rua_harness/configs/tool_config_libero_gso_concise_prompt.yaml
+  train_batch_size: 128           # usable prompt groups per step (x rollout.n = 1024 trajectories)
+  max_prompt_length: 16384
+  max_response_length: 160000
+  enable_thinking: false
+
+rollout:
+  n: 8                            # GRPO group size
+  sessions_per_replica: 64
+  standalone_gpu_memory_utilization: 0.80
+  agent_loop: rua_harness_native
+  multi_turn_format: rua_harness_native
+
+trainer:
+  total_training_steps: 1000
+  total_epochs: 100
+  logger: '["console","file","tensorboard"]'
+  initial_state_sampling:
+    enable: true
+    skip_probability: 0.8
+    recovery_groups: 1
+    recovery_min_failures: 2
+
+# Optional extra Hydra overrides (e.g. ["actor_rollout_ref.actor.optim.lr=5e-7"])
+hydra_overrides: []

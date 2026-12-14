@@ -1,0 +1,113 @@
+from collections.abc import Iterable, Mapping
+import os
+from pathlib import Path
+import re
+from typing import Any, Dict, List
+
+from env.global_configs import ASSETS_PATH, BENCHMARK
+from utils.load_file import *
+
+
+class SeedManager:
+    def __init__(self, config: Mapping[str, Any]):
+        self.config: Mapping[str, Any] = config
+        self.num_envs: int = int(self.config["num_envs"])
+
+        # config fields used for directory layout
+        self.task_name: str = str(self.config["task_name"])
+        self.config_name: str = str(self.config["config_name"])
+
+        self.st_idx: int
+        self.ed_idx: int
+        self.type: str
+
+        self._current_batch_seeds: List[int] | None = None
+
+    def init_eval(
+        self,
+        completed_layout_ids: Iterable[int] | None = None,
+        abandoned_layout_ids: Iterable[int] | None = None,
+        unstable_layout_ids: Iterable[int] | None = None,
+    ):
+        self.eval_seed = self.config.get("seed", 0)
+        layout_dir = Path(ASSETS_PATH, "Eval_Layout", BENCHMARK, self.config_name, str(self.eval_seed))
+        pattern = re.compile(rf"{re.escape(self.task_name)}_\d+\.json")
+        matching_files = sorted(
+            [p for p in layout_dir.iterdir() if pattern.fullmatch(p.name)],
+            key=lambda p: int(p.stem.rsplit("_", 1)[-1]),
+        )
+
+        matching_files = [str(p) for p in matching_files]
+        self.seed_info = {}
+        for idx, file_path in enumerate(matching_files):
+            self.seed_info[idx] = {"scene_layout": file_path}
+
+        all_layout_ids = list(range(len(matching_files)))
+        # Local addition (2026-10-22): ROBODOJO_LAYOUT_IDS="50,51" evaluates exactly these layouts, in this
+        # order, e.g. the ones past a task's eval_nums. A layout abandoned as unstable is not replaced by another.
+        only = os.environ.get("ROBODOJO_LAYOUT_IDS", "").strip()
+        if only:
+            wanted = [int(s) for s in only.split(",") if s.strip()]
+            missing = [s for s in wanted if s not in all_layout_ids]
+            if missing:
+                raise ValueError(f"ROBODOJO_LAYOUT_IDS {missing}: {self.task_name} seed {self.eval_seed} "
+                                 f"has layouts 0..{len(all_layout_ids) - 1}")
+            all_layout_ids = wanted
+            print(f"[SeedManager] ROBODOJO_LAYOUT_IDS: layouts {wanted}")
+        excluded = (
+            set(int(s) for s in (completed_layout_ids or []))
+            | set(int(s) for s in (abandoned_layout_ids or []))
+            | set(int(s) for s in (unstable_layout_ids or []))
+        )
+        if excluded:
+            self.seed_list: List[int] = [s for s in all_layout_ids if s not in excluded]
+            print(
+                f"[SeedManager] init_eval resume filter: excluded={len(excluded)} "
+                f"remaining={len(self.seed_list)}/{len(all_layout_ids)}"
+            )
+        else:
+            self.seed_list = all_layout_ids
+        self.st_idx = 0
+        self.ed_idx = len(self.seed_list)
+
+        self.type = "eval"
+        self.idx = 0
+        self._current_batch_seeds = None
+
+    def get_seeds(self, max_count: int | None = None) -> List[int] | None:
+        """Return a list of seeds for the next `reset()` call.
+
+        Returns None when enough episodes have been successfully collected.
+        """
+
+        if self.idx >= self.ed_idx:
+            return None
+        if max_count is not None:
+            batch_size = min(self.num_envs, max(0, int(max_count)))
+            if batch_size == 0:
+                return None
+            batch = self.seed_list[self.idx : min(self.idx + batch_size, self.ed_idx)]
+            self.idx += len(batch)
+            self._current_batch_seeds = batch
+            return batch
+        batch = self.seed_list[self.idx : min(self.idx + self.num_envs, self.ed_idx)]
+        self.idx += len(batch)
+        if len(batch) < self.num_envs:
+            # None marks an inactive slot.  Reusing the last real layout here
+            # silently evaluates one layout twice and changes the denominator.
+            batch = batch + [None] * (self.num_envs - len(batch))
+        self._current_batch_seeds = batch
+        return batch
+
+    def get_seed_scene_info(self, seed: int) -> Dict[str, Any]:
+        seed_info = self.seed_info.get(seed)
+        if seed_info is None:
+            raise ValueError(f"Seed {seed} not found in seed list.")
+        file_path = seed_info.get("scene_layout")
+        if file_path is None or not os.path.exists(file_path):
+            raise ValueError(f"Scene layout file not found for seed {seed} at expected path {file_path}.")
+        data = load_json(file_path)
+        return data
+
+    def eval_step(self):
+        self._current_batch_seeds = None

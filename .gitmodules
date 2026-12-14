@@ -1,0 +1,15 @@
+[submodule "XPolicyLab"]
+	path = 3_benchmark/RoboDojo/XPolicyLab
+	url = https://github.com/XPolicyLab/XPolicyLab.git
+	shallow = true
+	ignore = untracked
+[submodule "IsaacLab"]
+	path = 3_benchmark/RoboDojo/third_party/IsaacLab
+	url = https://github.com/yuechen0614/IsaacLab.git
+	shallow = true
+	ignore = untracked
+[submodule "curobo"]
+	path = 3_benchmark/RoboDojo/third_party/curobo
+	url = https://github.com/yuechen0614/curobo.git
+	shallow = true
+	ignore = untracked

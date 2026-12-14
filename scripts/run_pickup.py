@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Run one simulated RoboDojo episode with two local, short-lived inference services."""
+import argparse
+import contextlib
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess as sp
+import sys
+import time
+from urllib.error import URLError
+from urllib.request import ProxyHandler, build_opener
+
+ROOT = Path(__file__).resolve().parents[1]
+FAST = ROOT / "0_Fast-RUA"
+H = FAST / "harness"
+BENCH = ROOT / "3_benchmark/RoboDojo"
+V = H / ".venvs"
+XPL = BENCH / "XPolicyLab"
+LINK = XPL / "policy/RuaHarness"
+TARGET = H / "xpolicylab/RuaHarness"
+MODEL = ROOT / "1_models/Fast-RUA-4B-SFT"
+SAM = H / "checkpoints/sam3.pt"
+SIM = ROOT / "runtime/.venv-isaac"
+HTTP = build_opener(ProxyHandler({}))
+
+
+def preflight(a):
+    paths = [
+        V / "model-server/bin/python", V / "sam3/bin/python", V / "robodojo-policy/bin/python",
+        V / "sam3-src/sam3/model_builder.py", SIM / "bin/python", ROOT / "runtime/activate.sh",
+        XPL / "setup_policy_server.py", BENCH / "third_party/IsaacLab/source/isaaclab/setup.py",
+        BENCH / "third_party/curobo/pyproject.toml", TARGET / "model.py",
+        MODEL / "model.safetensors", MODEL / "config.json", MODEL / "tokenizer.json", SAM,
+        BENCH / f"Assets/Eval_Layout/RoboDojo/arx_x5/{a.seed}/{a.task}_{a.layout}.json",
+        BENCH / "Assets/Robots/x5/curobo.yml",
+    ]
+    missing = [str(p) for p in paths if not p.is_file()]
+    if missing:
+        raise RuntimeError("Missing required files:\n" + "\n".join(missing))
+    if str(BENCH / "Assets/Robots/x5") not in paths[-1].read_text():
+        raise RuntimeError("Robot paths changed. Run python3 scripts/fetch_assets.py --configure-robots")
+    if (LINK.is_symlink() or LINK.exists()) and LINK.resolve() != TARGET.resolve():
+        raise RuntimeError(f"Refusing to replace existing adapter at {LINK}")
+    if a.model_port == a.sam3_port:
+        raise RuntimeError("Choose different service ports.")
+    for port in (a.model_port, a.sam3_port):
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", port))
+    accepted = SIM / "lib/python3.11/site-packages/isaacsim/kit/EULA_ACCEPTED"
+    if not a.services_only and not accepted.is_file() and os.getenv("OMNI_KIT_ACCEPT_EULA") != "YES":
+        raise RuntimeError("Review the Isaac Sim EULA first. See README for the opt-in step.")
+    print(f"Preflight passed: {a.task}, seed {a.seed}, layout {a.layout}", flush=True)
+
+
+def stop(proc):
+    if proc.poll() is not None:
+        return
+    for sig, timeout in [(signal.SIGTERM, 15), (signal.SIGKILL, 5)]:
+        try:
+            os.killpg(proc.pid, sig)
+            proc.wait(timeout=timeout)
+            return
+        except ProcessLookupError:
+            return
+        except sp.TimeoutExpired:
+            continue
+
+
+def main(a):
+    preflight(a)
+    if a.check:
+        return
+    if not LINK.exists():
+        LINK.symlink_to(os.path.relpath(TARGET, LINK.parent), target_is_directory=True)
+    name = f"fast_rua_4b_{a.task}_s{a.seed}_l{a.layout}_{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
+    out = FAST / "runs" / name
+    out.mkdir(parents=True)
+    print("Run:", out, flush=True)
+    env = os.environ.copy()
+    for key in list(env):
+        if key.startswith("RUA_HARNESS_") or key.lower() in {
+            "pythonpath", "pythonhome", "virtual_env", "openai_api_key", "hf_token",
+            "hugging_face_hub_token", "all_proxy", "http_proxy", "https_proxy",
+        }:
+            del env[key]
+    env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1",
+               HF_HUB_DISABLE_TELEMETRY="1", RUA_HARNESS_ENV=str(ROOT / "scripts/env.sh"),
+               RUA_HARNESS_RESULT_DIR=str(out / "results"), ROBODOJO_RUN_ID=name,
+               MODEL_PORT=str(a.model_port), SAM3_PORT=str(a.sam3_port),
+               TMPDIR=str(out / "tmp"), NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
+    (out / "tmp").mkdir()
+    services = [
+        ("model-server", a.model_port, ["-m", "transformers.cli.transformers", "serve",
+         str(MODEL), "--host", "127.0.0.1", "--port", str(a.model_port), "--device", "cuda:0",
+         "--dtype", "bfloat16", "--attn-implementation", "sdpa", "--reasoning", "off"]),
+        ("sam3", a.sam3_port, [str(H / "services/sam3_server.py"), "--port", str(a.sam3_port),
+         "--checkpoint", str(SAM)]),
+    ]
+    with contextlib.ExitStack() as stack:
+        running = []
+        for label, port, args in services:
+            logfile = out / (label + ".log")
+            log = stack.enter_context(logfile.open("w"))
+            proc = sp.Popen([str(V / label / "bin/python"), "-IB", *args], cwd=FAST,
+                            env={**env, "CUDA_VISIBLE_DEVICES": str(a.gpu)}, start_new_session=True,
+                            stdout=log, stderr=sp.STDOUT, stdin=sp.DEVNULL)
+            stack.callback(stop, proc)
+            running.append((proc, port, logfile))
+        deadline = time.monotonic() + 600
+        for proc, port, logfile in running:
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"Service exited. See {logfile}")
+                try:
+                    with HTTP.open(f"http://127.0.0.1:{port}/health", timeout=3) as resp:
+                        if resp.status == 200:
+                            print(f"Ready on 127.0.0.1:{port}", flush=True)
+                            break
+                except (URLError, OSError):
+                    time.sleep(1)
+            else:
+                raise RuntimeError(f"Startup timed out. See {logfile}")
+        if a.services_only:
+            return
+        episode = sp.Popen(["bash", str(H / "scripts/run_one.sh"), a.task, str(a.seed), str(a.layout),
+                            str(a.gpu), "1", name], cwd=FAST, env=env, start_new_session=True)
+        stack.callback(stop, episode)
+        while episode.poll() is None:
+            for proc, _, logfile in running:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"Service exited. See {logfile}")
+            time.sleep(1)
+        if episode.returncode != 0:
+            raise RuntimeError(f"RoboDojo failed. See {H / 'logs' / (name + '.log')}")
+    files = list((out / "results").glob("*/result.json"))
+    if len(files) != 1:
+        raise RuntimeError(f"Expected one recorded episode, found {len(files)}. See {H/'logs'/(name+'.log')}")
+    result = json.loads(files[0].read_text())
+    keys = ("task", "seed", "layout", "success", "step", "turns", "seconds", "errors")
+    print(json.dumps({k:result.get(k) for k in keys}, indent=2))
+    print("Result:", files[0])
+    if (result.get("task"), result.get("seed"), result.get("layout")) != (a.task, a.seed, a.layout):
+        raise RuntimeError("Unexpected episode ID.")
+    if result.get("success") is not True:
+        raise SystemExit(2)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--check", action="store_true", help="Check local paths and ports, then exit")
+    ap.add_argument("--services-only", action="store_true", help="Load both models, probe health and exit")
+    ap.add_argument("--task", default="general_pickup")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--layout", type=int, default=10)
+    ap.add_argument("--gpu", type=int, default=0)
+    ap.add_argument("--model-port", type=int, default=18080)
+    ap.add_argument("--sam3-port", type=int, default=18300)
+    a = ap.parse_args()
+    if not a.task.replace("_","").isalnum() or min(a.seed,a.layout,a.gpu)<0:
+        ap.error("Use an alphanumeric task name and nonnegative IDs.")
+    if not all(1 <= p <= 65535 for p in (a.model_port,a.sam3_port)):
+        ap.error("Invalid port.")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        main(a)
+    except (OSError, RuntimeError) as exc:
+        sys.exit(str(exc))

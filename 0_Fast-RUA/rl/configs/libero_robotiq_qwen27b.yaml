@@ -1,0 +1,45 @@
+# Fast-RUA Online GRPO RL recipe: LIBERO-Robotiq
+# (mixed Panda / Robotiq 2F-85 + calibrated FR3 1280x720 cameras)
+# Backbone: Qwen3.8-27B
+#
+# Usage:
+#   WORK_DIR=<work> MODEL=<sft-ckpt> RUN=<run> \
+#     CONFIG=rl/configs/libero_robotiq_qwen27b.yaml bash rl/scripts/run_rl_libero.sh
+#   # Or equivalently: RUA_HARNESS_BENCH=libero_robotiq ... bash rl/scripts/run_rl_libero.sh
+
+bench: libero_robotiq
+model_recipe: rl/models/qwen3_8_27b.sh
+hardware: b200                    # b200 | h100 | gb300 (see rl/configs/hardware/)
+
+cluster:
+  trainer_nnodes: 2
+  rollout_nnodes: 3
+  libero_servers_per_node: 32
+
+data:
+  train_files: src/fast_rua/envs/rua_harness/configs/libero_robotiq_all_train.json
+  val_files: src/fast_rua/envs/rua_harness/configs/libero_robotiq_val.json
+  tool_config: src/fast_rua/envs/rua_harness/configs/tool_config_libero_robotiq_concise_prompt.yaml
+  train_batch_size: 128
+  max_prompt_length: 16384
+  max_response_length: 160000
+  enable_thinking: false
+
+rollout:
+  n: 8
+  sessions_per_replica: 64
+  standalone_gpu_memory_utilization: 0.80
+  agent_loop: rua_harness_native
+  multi_turn_format: rua_harness_native
+
+trainer:
+  total_training_steps: 1000
+  total_epochs: 100
+  logger: '["console","file","tensorboard"]'
+  initial_state_sampling:
+    enable: true
+    skip_probability: 0.8
+    recovery_groups: 1
+    recovery_min_failures: 2
+
+hydra_overrides: []

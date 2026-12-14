@@ -1,0 +1,26 @@
+# Local-only data, licensed weights, virtual environments and logs.
+/1_models
+/runtime
+/.asset-downloads
+/0_Fast-RUA/harness/checkpoints
+/0_Fast-RUA/harness/config/env.sh
+/0_Fast-RUA/harness/.venvs
+/0_Fast-RUA/runs
+/3_benchmark/RoboDojo/Assets
+/3_benchmark/RoboDojo/eval_result
+/3_benchmark/RoboDojo/.gitmodules
+# One-off migration tools with private machine paths, kept locally only.
+/repair_paths.py
+/localize_services.py
+/isolate.py
+.env
+.env.local
+.venv/
+.cache/
+__pycache__/
+*.py[cod]
+*.log
+*.pid
+.vscode/
+.idea/
+.DS_Store

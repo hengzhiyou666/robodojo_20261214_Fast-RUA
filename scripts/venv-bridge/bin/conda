@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+if [[ $# == 2 && $1 == info && $2 == --base ]]; then
+    cd -- "$(dirname -- "$0")/.." && pwd -P
+else
+    printf 'RoboDojo evaluation shim supports conda info --base outside an activated shell.\n' >&2
+    exit 2
+fi
