@@ -15,6 +15,8 @@ flowchart TD
     G -->|是| H[保存抓取结果、生成的代码和视频]
 ```
 
+要运行单臂 RoboLab-120 评测，请看 [RoboLab 独立安装、单种子评测与进度查看](4_RoboLab/README.md)。
+
 ## 运行条件
 
 本项目的复现目标是 **Linux 单卡仿真**。参考机使用 Ubuntu 22.04 x86_64、NVIDIA 驱动 580.196.11，系统报告约 32 GiB 显存。模型、分割和渲染同时使用一张 GPU，建议预留 32 GiB 显存和 150 GiB 可用磁盘空间。需要支持 RTX 渲染和 CUDA 12.8 的驱动，先用 `nvidia-smi` 检查。首次安装及首次启动 Isaac Sim 可能联网下载扩展。

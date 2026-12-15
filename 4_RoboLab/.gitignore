@@ -14,3 +14,12 @@
 !/review/inspect_runs.py
 !/review/pilot-template.html
 !/review/pilot.py
+!/bin/serve_4b.py
+!/bin/sim-120.sh
+!/bin/episode120.py
+!/bin/check-scenes.py
+!/bin/run-120.sh
+!/bin/sweep120.py
+!/bin/material-map.py
+!/bin/fetch-lfs.py
+!/review/sweep_report.py
