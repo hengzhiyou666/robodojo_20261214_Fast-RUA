@@ -1,0 +1,824 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoboLab-120 中文任务索引 · Fast-RUA</title>
+<style>
+:root { --ink:#162d36; --dim:#516873; --edge:#d4dfe4; --paper:#fff; --bg:#f4f7f8; --teal:#076b63; --hover:#f2faf9; --tag:#dbf4eb; --band:#e9f0f3; color-scheme:light }
+@media(prefers-color-scheme:dark){:root{--ink:#e2eef3; --dim:#b0c4cd; --edge:#3a4c56; --paper:#182329; --bg:#101a1e; --teal:#86dfc9; --hover:#233637; --tag:#224741; --band:#253840; color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,"Noto Sans CJK SC",sans-serif}
+main{margin:0 auto;max-width:1460px;padding:34px clamp(14px,4vw,60px) 42px}
+.kicker,.links,.bar,.tools{display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px}
+.kicker{font-size:13px;font-weight:650;color:var(--teal);letter-spacing:.05em}
+h1{font-size:clamp(24px,3vw,36px);margin:6px 0;letter-spacing:-.025em;line-height:1.35}
+p{color:var(--dim);margin:6px 0 18px;max-width:78ch}
+a{color:var(--teal);text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--teal) 30%,transparent);text-underline-offset:3px}
+a:hover{text-decoration-color:currentColor}
+.links{font-size:14px;gap:8px 23px}
+.tools{margin-top:24px;gap:10px}
+input,select,button{font:inherit;color:var(--ink);background:var(--paper);border-radius:9px;border:1px solid var(--edge);padding:9px 12px;min-height:44px;max-width:100%}
+button,select,label,input[type=checkbox]{cursor:pointer}
+button:hover{background:var(--hover);color:var(--teal)}
+input[type=search]{flex:1 1 290px;min-width:0}
+select{flex:0 1 335px;min-width:0}
+label{display:flex;gap:6px;align-items:center;font-size:14px;white-space:nowrap;padding:6px}
+input[type=checkbox]{margin:0;min-height:0;width:17px;height:17px;accent-color:var(--teal)}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--teal);outline-offset:3px}
+.bar{justify-content:space-between;margin:14px 0 8px;font-size:13px;color:var(--dim)}
+#count{font-weight:650;color:var(--ink)}
+table{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0;text-align:left;overflow-wrap:anywhere}
+th,td{padding:14px 13px}
+th{position:sticky;top:0;z-index:1;background:var(--band);font-size:13px;font-weight:600}
+th:first-child{border-radius:10px 0 0 0}
+th:last-child{border-radius:0 10px 0 0}
+td{border-bottom:1px solid var(--edge);background:var(--paper);vertical-align:top}
+tr[data-demo="1"] td{background:var(--hover)}
+tr[data-demo="1"] .no{box-shadow:inset 3px 0 var(--teal);color:var(--teal)}
+tr:hover td{background:var(--hover)}
+.no,.tm{font-variant-numeric:tabular-nums;white-space:nowrap}
+.no{width:62px;color:var(--dim)}
+.tm{text-align:right;width:100px}
+.source,.scene{width:23%}
+.scene{width:21%}
+.zh{font-size:16px;font-weight:560}
+.en,.scene,.no{color:var(--dim)}
+.en{font-size:14px;margin-top:2px}
+tbody .source,tbody .scene{font:13px/1.55 "SFMono-Regular",Consolas,"DejaVu Sans Mono",monospace}
+.flag{display:inline-block;font-size:12px;line-height:1.55;border-radius:5px;color:var(--teal);background:var(--tag);padding:2px 7px;white-space:nowrap;margin-left:4px}
+#empty{padding:32px 8px;text-align:center;color:var(--dim);background:var(--paper)}
+footer{color:var(--dim);font-size:13px;margin-top:18px}
+[hidden]{display:none!important}
+@media(max-width:850px){
+ main{padding-top:20px}table,tbody,tr,td{display:block}
+ thead{display:none}tr{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;background:var(--paper);padding:14px;border-radius:9px;margin:9px 0;border:1px solid var(--edge)}
+ tr[data-demo="1"]{background:var(--hover);border-left:3px solid var(--teal)}
+ tr[data-demo="1"] .no{box-shadow:none}
+ td,tbody .source,tbody .scene,tbody .tm{border:0;background:transparent;padding:0;width:auto}
+ .no{grid-row:1/5;grid-column:1;width:auto;font-size:13px}
+ td:not(.no){grid-column:2}
+ .tm{text-align:left;font-size:13px;color:var(--dim)}
+ .tm::before{content:"仿真时限　"} .scene::before{content:"场景　"}
+}
+@media(max-width:580px){select,input[type=search]{flex-basis:100%} .tools{justify-content:space-between}.links{font-size:13px}.bar{gap:4px}}
+</style>
+<main>
+<header>
+<div class="kicker">FAST-RUA　/　NVIDIA ROBOLAB</div>
+<h1>RoboLab-120 中文任务索引</h1>
+<p>共 120 项任务，使用 47 个场景。编号沿用 Fast-RUA 清单顺序，从 001 开始。英文为默认指令，中文为简译。仿真时限按模拟世界计时，实际运行耗时取决于推理和渲染速度。</p>
+<div class="links"><a href="../0_Fast-RUA/src/fast_rua/envs/rua_harness/configs/robolab_val.json">原始任务清单</a><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/">任务源码目录</a><a href="robolab_runtime/RoboLab/README.md">RoboLab 说明</a></div>
+</header>
+<div class="tools" role="search" aria-label="筛选任务">
+<input type="search" id="q" aria-label="检索任务" placeholder="搜索中文、英文、任务 ID 或场景" autocomplete="off">
+<select id="sc" aria-label="场景文件"><option value="">全部场景（47 个）</option><option>bagel_plate_banana_bowl.usda</option><option>banana_bowl.usda</option><option>bananas_5_grey_bin.usda</option><option>bananas_5_in_crate.usda</option><option>bin_condiments.usda</option><option>bin_mug_mustard_marker_bowl.usda</option><option>blue.usda</option><option>bottles_crate.usda</option><option>bowls_2_table.usda</option><option>breakfast_table.usda</option><option>butter_raisin_box.usda</option><option>butter_raisin_box_grey_bin.usda</option><option>cartons_in_crate.usda</option><option>cartons_in_vertical_crate.usda</option><option>cartons_on_box.usda</option><option>clutter_fruit_bottle_bluebin.usda</option><option>colored_blocks.usda</option><option>cooking_table.usda</option><option>food_packing.usda</option><option>foodpacking_1bin_1box_1can.usda</option><option>foodpacking_1bin_2box_2can.usda</option><option>foodpacking_1bin_3box_3can.usda</option><option>fruits_in_basket.usda</option><option>fruits_out_of_basket.usda</option><option>green.usda</option><option>ladle_pot.usda</option><option>mug_banana_ketchup_bowl_rubiks3_bin.usda</option><option>mugs2_bananas2_ketchup_rubiks3_bin.usda</option><option>mugs4_measuringcup_drill_bowl.usda</option><option>mugs4_measuringcup_drill_bowl_v2.usda</option><option>mugs_on_shelf.usda</option><option>mustard_raisin_box.usda</option><option>objects_around_table.usda</option><option>rubiks_cube_3.usda</option><option>rubiks_cube_banana_bowl.usda</option><option>rubiks_cube_banana_bowl_mug_bin.usda</option><option>rubiks_cube_bowl.usda</option><option>shelf_mugs_jug_bowl.usda</option><option>shelf_with_cleaning_products.usda</option><option>tools_container.usda</option><option>tools_picking.usda</option><option>toys_cleanup.usda</option><option>two_bin.usda</option><option>wire_shelf_mugs_plate_spatula.usda</option><option>workdesk.usda</option><option>workdesk_bin.usda</option><option>workdesk_snacks.usda</option></select>
+<label><input type="checkbox" id="demo">只看本次试跑的两项</label>
+<button type="button" id="clear">清空筛选</button></div>
+<div class="bar"><span id="count" aria-live="polite">显示 120 / 120 项</span><span>点击任务 ID 查看本地 Python 源码</span></div>
+<table aria-label="RoboLab 任务">
+<thead><tr><th scope="col" class="no">序号</th><th scope="col">目标与英文原指令</th><th scope="col" class="source">任务 ID</th><th scope="col" class="scene">场景文件</th><th scope="col" class="tm">仿真时限</th></tr></thead>
+<tbody><tr data-demo="0" data-scene="toys_cleanup.usda" id="AnimalsInBinTask">
+<td class="no">001</td>
+<td><div class="zh">把蜥蜴玩偶放进收纳箱 </div><div lang="en" class="en">Put the lizards in the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/animals_in_bin.py" aria-label="查看任务源码 AnimalsInBinTask">AnimalsInBinTask</a></td>
+<td class="scene">toys_cleanup.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="workdesk_snacks.usda" id="AppleAndYogurtInBowlTask">
+<td class="no">002</td>
+<td><div class="zh">把苹果和酸奶放进碗里 </div><div lang="en" class="en">Put the apple and yogurt in the bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/apple_and_yogurt_in_bowl_task.py" aria-label="查看任务源码 AppleAndYogurtInBowlTask">AppleAndYogurtInBowlTask</a></td>
+<td class="scene">workdesk_snacks.usda</td>
+<td class="tm">120 秒</td></tr>
+<tr data-demo="0" data-scene="bin_condiments.usda" id="BBQSauceInBinTask">
+<td class="no">003</td>
+<td><div class="zh">把红色烧烤酱瓶放进灰色收纳箱 </div><div lang="en" class="en">Put the red BBQ sauce bottles in the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/bbq_sauce_in_bin_task.py" aria-label="查看任务源码 BBQSauceInBinTask">BBQSauceInBinTask</a></td>
+<td class="scene">bin_condiments.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="bagel_plate_banana_bowl.usda" id="BagelsOnPlateTask">
+<td class="no">004</td>
+<td><div class="zh">把贝果放到盘子上 </div><div lang="en" class="en">Put the bagels on the plate</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/bagel_on_plate_task.py" aria-label="查看任务源码 BagelsOnPlateTask">BagelsOnPlateTask</a></td>
+<td class="scene">bagel_plate_banana_bowl.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="banana_bowl.usda" id="BananaInBowlTask">
+<td class="no">005</td>
+<td><div class="zh">拿起香蕉放进碗里 </div><div lang="en" class="en">Pick up the banana and place it in the bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/banana_in_bowl_task.py" aria-label="查看任务源码 BananaInBowlTask">BananaInBowlTask</a></td>
+<td class="scene">banana_bowl.usda</td>
+<td class="tm">50 秒</td></tr>
+<tr data-demo="0" data-scene="bagel_plate_banana_bowl.usda" id="BananaOnPlateTask">
+<td class="no">006</td>
+<td><div class="zh">拿起香蕉放到盘子上 </div><div lang="en" class="en">Pick up the banana and put it on the plate</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/banana_on_plate_task.py" aria-label="查看任务源码 BananaOnPlateTask">BananaOnPlateTask</a></td>
+<td class="scene">bagel_plate_banana_bowl.usda</td>
+<td class="tm">40 秒</td></tr>
+<tr data-demo="0" data-scene="rubiks_cube_banana_bowl.usda" id="BananaThenRubiksCubeTask">
+<td class="no">007</td>
+<td><div class="zh">先把香蕉放进碗里，再放入魔方 </div><div lang="en" class="en">put the banana then the cube in the bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/banana_then_rubiks_cube.py" aria-label="查看任务源码 BananaThenRubiksCubeTask">BananaThenRubiksCubeTask</a></td>
+<td class="scene">rubiks_cube_banana_bowl.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="bananas_5_grey_bin.usda" id="BananasInBinOneMoreTask">
+<td class="no">008</td>
+<td><div class="zh">往灰色收纳箱里再放一根香蕉 </div><div lang="en" class="en">Put one (1) more bananas in the grey bin.</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/bananas_in_bin_one_more.py" aria-label="查看任务源码 BananasInBinOneMoreTask">BananasInBinOneMoreTask</a></td>
+<td class="scene">bananas_5_grey_bin.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="bananas_5_grey_bin.usda" id="BananasInBinThreeTotalTask">
+<td class="no">009</td>
+<td><div class="zh">让灰色收纳箱里共有三根香蕉 </div><div lang="en" class="en">Make sure there are 3 (three) bananas in the grey bin.</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/bananas_in_bin_three.py" aria-label="查看任务源码 BananasInBinThreeTotalTask">BananasInBinThreeTotalTask</a></td>
+<td class="scene">bananas_5_grey_bin.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="bananas_5_in_crate.usda" id="BananasInCrateTask">
+<td class="no">010</td>
+<td><div class="zh">把两根香蕉放进周转箱 </div><div lang="en" class="en">Put 2 bananas in the crate</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/bananas_in_crate.py" aria-label="查看任务源码 BananasInCrateTask">BananasInCrateTask</a></td>
+<td class="scene">bananas_5_in_crate.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="bananas_5_grey_bin.usda" id="BananasOutOfBinTask">
+<td class="no">011</td>
+<td><div class="zh">把香蕉从箱子里拿出来 </div><div lang="en" class="en">Take the bananas out</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/bananas_out_of_bin.py" aria-label="查看任务源码 BananasOutOfBinTask">BananasOutOfBinTask</a></td>
+<td class="scene">bananas_5_grey_bin.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="clutter_fruit_bottle_bluebin.usda" id="BigPumpkinInBinTask">
+<td class="no">012</td>
+<td><div class="zh">把较大的南瓜放进收纳箱 </div><div lang="en" class="en">Put the bigger pumpkin in the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/clutter_big_pumpkin_task.py" aria-label="查看任务源码 BigPumpkinInBinTask">BigPumpkinInBinTask</a></td>
+<td class="scene">clutter_fruit_bottle_bluebin.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="workdesk_bin.usda" id="BlackItemsInBinTask">
+<td class="no">013</td>
+<td><div class="zh">把黑色物品放进灰色收纳箱 </div><div lang="en" class="en">Put the black items in the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/black_items_in_bin.py" aria-label="查看任务源码 BlackItemsInBinTask">BlackItemsInBinTask</a></td>
+<td class="scene">workdesk_bin.usda</td>
+<td class="tm">120 秒</td></tr>
+<tr data-demo="0" data-scene="colored_blocks.usda" id="BlockStackingOrderAgnosticTask">
+<td class="no">014</td>
+<td><div class="zh">把积木叠成一座塔 </div><div lang="en" class="en">Stack the blocks into a tower</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/block_stacking_order_agnostic_task.py" aria-label="查看任务源码 BlockStackingOrderAgnosticTask">BlockStackingOrderAgnosticTask</a></td>
+<td class="scene">colored_blocks.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="colored_blocks.usda" id="BlockStackingSpecifiedOrderTask">
+<td class="no">015</td>
+<td><div class="zh">从下到上按红、蓝、绿、黄的顺序叠积木 </div><div lang="en" class="en">Stack the blocks in the order from bottom to top: red, blue, green, yellow</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/block_stacking_specified_order_task.py" aria-label="查看任务源码 BlockStackingSpecifiedOrderTask">BlockStackingSpecifiedOrderTask</a></td>
+<td class="scene">colored_blocks.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="toys_cleanup.usda" id="BlocksInBinTask">
+<td class="no">016</td>
+<td><div class="zh">把所有彩色积木收进箱子 </div><div lang="en" class="en">Sort all colored blocks into the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/blocks_in_bin.py" aria-label="查看任务源码 BlocksInBinTask">BlocksInBinTask</a></td>
+<td class="scene">toys_cleanup.usda</td>
+<td class="tm">150 秒</td></tr>
+<tr data-demo="0" data-scene="bin_mug_mustard_marker_bowl.usda" id="BowlInBinTask">
+<td class="no">017</td>
+<td><div class="zh">把碗放进灰色收纳箱 </div><div lang="en" class="en">put the bowl in the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/bowl_in_bin_task.py" aria-label="查看任务源码 BowlInBinTask">BowlInBinTask</a></td>
+<td class="scene">bin_mug_mustard_marker_bowl.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="bowls_2_table.usda" id="BowlStackingLeftOnRightTask">
+<td class="no">018</td>
+<td><div class="zh">把左边的碗叠到右边的碗上 </div><div lang="en" class="en">Stack the left bowl on the right bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/bowl_stacking_left_on_right.py" aria-label="查看任务源码 BowlStackingLeftOnRightTask">BowlStackingLeftOnRightTask</a></td>
+<td class="scene">bowls_2_table.usda</td>
+<td class="tm">20 秒</td></tr>
+<tr data-demo="0" data-scene="bowls_2_table.usda" id="BowlStackingRightOnLeftTask">
+<td class="no">019</td>
+<td><div class="zh">把右边的碗叠到左边的碗上 </div><div lang="en" class="en">Stack the right bowl on the left bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/bowl_stacking_right_on_left.py" aria-label="查看任务源码 BowlStackingRightOnLeftTask">BowlStackingRightOnLeftTask</a></td>
+<td class="scene">bowls_2_table.usda</td>
+<td class="tm">20 秒</td></tr>
+<tr data-demo="0" data-scene="butter_raisin_box.usda" id="ButterAboveRaisinTask">
+<td class="no">020</td>
+<td><div class="zh">拿起黄油盒放在葡萄干盒上 </div><div lang="en" class="en">Pick up the butter box and place it on top of the raisin box</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/butter_above_raisin_task.py" aria-label="查看任务源码 ButterAboveRaisinTask">ButterAboveRaisinTask</a></td>
+<td class="scene">butter_raisin_box.usda</td>
+<td class="tm">40 秒</td></tr>
+<tr data-demo="0" data-scene="bin_condiments.usda" id="CannedFoodInBinTask">
+<td class="no">021</td>
+<td><div class="zh">把罐头食品放进灰色收纳箱 </div><div lang="en" class="en">Put the canned food in the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/canned_food_in_bin_task.py" aria-label="查看任务源码 CannedFoodInBinTask">CannedFoodInBinTask</a></td>
+<td class="scene">bin_condiments.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="tools_container.usda" id="ClampInRightBinTask">
+<td class="no">022</td>
+<td><div class="zh">把弹簧夹放进右边的收纳箱 </div><div lang="en" class="en">Put the spring clamp in the right bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/clamp_in_right_bin.py" aria-label="查看任务源码 ClampInRightBinTask">ClampInRightBinTask</a></td>
+<td class="scene">tools_container.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="toys_cleanup.usda" id="CleanUpToysTask">
+<td class="no">023</td>
+<td><div class="zh">收好所有小玩具，把鸟屋留在桌上 </div><div lang="en" class="en">Clean up all the smaller toys and leave the birdhouse on the table</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/clean_up_toys.py" aria-label="查看任务源码 CleanUpToysTask">CleanUpToysTask</a></td>
+<td class="scene">toys_cleanup.usda</td>
+<td class="tm">300 秒</td></tr>
+<tr data-demo="0" data-scene="clutter_fruit_bottle_bluebin.usda" id="ClearOrganicObjectsTask">
+<td class="no">024</td>
+<td><div class="zh">收走桌上的所有蔬果 </div><div lang="en" class="en">Clear away the organic objects</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/clutter_organic_objects_task.py" aria-label="查看任务源码 ClearOrganicObjectsTask">ClearOrganicObjectsTask</a></td>
+<td class="scene">clutter_fruit_bottle_bluebin.usda</td>
+<td class="tm">240 秒</td></tr>
+<tr data-demo="0" data-scene="clutter_fruit_bottle_bluebin.usda" id="ClutterPlasticTask">
+<td class="no">025</td>
+<td><div class="zh">把所有塑料瓶收进箱子 </div><div lang="en" class="en">Put all plastic bottles away in the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/clutter_plastic_task.py" aria-label="查看任务源码 ClutterPlasticTask">ClutterPlasticTask</a></td>
+<td class="scene">clutter_fruit_bottle_bluebin.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="clutter_fruit_bottle_bluebin.usda" id="ClutterPumpkinTask">
+<td class="no">026</td>
+<td><div class="zh">把所有南瓜收进箱子 </div><div lang="en" class="en">Put all the pumpkins away in the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/clutter_pumpkin_task.py" aria-label="查看任务源码 ClutterPumpkinTask">ClutterPumpkinTask</a></td>
+<td class="scene">clutter_fruit_bottle_bluebin.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="bin_condiments.usda" id="CoffeePotInBinTask">
+<td class="no">027</td>
+<td><div class="zh">把咖啡壶放进灰色收纳箱 </div><div lang="en" class="en">Put the coffee pot in the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/coffee_pot_in_bin.py" aria-label="查看任务源码 CoffeePotInBinTask">CoffeePotInBinTask</a></td>
+<td class="scene">bin_condiments.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="bin_condiments.usda" id="CondimentsInBinTask">
+<td class="no">028</td>
+<td><div class="zh">把调味酱收进灰色收纳箱 </div><div lang="en" class="en">Sort the sauce condiments into the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/condiments_in_bin_task.py" aria-label="查看任务源码 CondimentsInBinTask">CondimentsInBinTask</a></td>
+<td class="scene">bin_condiments.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="cooking_table.usda" id="CookingClearPlateTask">
+<td class="no">029</td>
+<td><div class="zh">把两个量杯移到盘子外 </div><div lang="en" class="en">Put the two measuring cups outside of the plate</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/cooking_clear_plate_specific.py" aria-label="查看任务源码 CookingClearPlateTask">CookingClearPlateTask</a></td>
+<td class="scene">cooking_table.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="cooking_table.usda" id="CookingPickPastaToolTask">
+<td class="no">030</td>
+<td><div class="zh">把粉色厨具从这个厨具筒移到另一个厨具筒 </div><div lang="en" class="en">Move the pink tool from this utensil container to the other utensil holder</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/cooking_pick_pasta_tool.py" aria-label="查看任务源码 CookingPickPastaToolTask">CookingPickPastaToolTask</a></td>
+<td class="scene">cooking_table.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="toys_cleanup.usda" id="CubesAndBlocksInBinTask">
+<td class="no">031</td>
+<td><div class="zh">把所有魔方和积木放进收纳箱 </div><div lang="en" class="en">Put all the cubes and blocks in the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/cubes_and_blocks_in_bin.py" aria-label="查看任务源码 CubesAndBlocksInBinTask">CubesAndBlocksInBinTask</a></td>
+<td class="scene">toys_cleanup.usda</td>
+<td class="tm">240 秒</td></tr>
+<tr data-demo="0" data-scene="mugs2_bananas2_ketchup_rubiks3_bin.usda" id="DishesInBinTask">
+<td class="no">032</td>
+<td><div class="zh">把餐具放进灰色收纳箱 </div><div lang="en" class="en">Put the dishware in the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/dishes_in_bin.py" aria-label="查看任务源码 DishesInBinTask">DishesInBinTask</a></td>
+<td class="scene">mugs2_bananas2_ketchup_rubiks3_bin.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="workdesk_bin.usda" id="ElectronicsInBinTask">
+<td class="no">033</td>
+<td><div class="zh">把电子设备放进灰色收纳箱 </div><div lang="en" class="en">Put the electronic devices in the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/electronics_in_bin_task.py" aria-label="查看任务源码 ElectronicsInBinTask">ElectronicsInBinTask</a></td>
+<td class="scene">workdesk_bin.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="foodpacking_1bin_1box_1can.usda" id="FoodPacking1BoxesTask">
+<td class="no">034</td>
+<td><div class="zh">把盒装食品装进收纳箱 </div><div lang="en" class="en">Pack boxed foods into the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/foodpacking_1bin_1box.py" aria-label="查看任务源码 FoodPacking1BoxesTask">FoodPacking1BoxesTask</a></td>
+<td class="scene">foodpacking_1bin_1box_1can.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="foodpacking_1bin_1box_1can.usda" id="FoodPacking1CansTask">
+<td class="no">035</td>
+<td><div class="zh">把罐装食品装进收纳箱 </div><div lang="en" class="en">Pack canned foods into the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/foodpacking_1bin_1can.py" aria-label="查看任务源码 FoodPacking1CansTask">FoodPacking1CansTask</a></td>
+<td class="scene">foodpacking_1bin_1box_1can.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="foodpacking_1bin_2box_2can.usda" id="FoodPacking2BoxesTask">
+<td class="no">036</td>
+<td><div class="zh">把盒装食品装进收纳箱 </div><div lang="en" class="en">Pack boxed foods into the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/foodpacking_1bin_2box.py" aria-label="查看任务源码 FoodPacking2BoxesTask">FoodPacking2BoxesTask</a></td>
+<td class="scene">foodpacking_1bin_2box_2can.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="foodpacking_1bin_2box_2can.usda" id="FoodPacking2CansTask">
+<td class="no">037</td>
+<td><div class="zh">把罐装食品装进收纳箱 </div><div lang="en" class="en">Pack canned foods into the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/foodpacking_1bin_2can.py" aria-label="查看任务源码 FoodPacking2CansTask">FoodPacking2CansTask</a></td>
+<td class="scene">foodpacking_1bin_2box_2can.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="foodpacking_1bin_3box_3can.usda" id="FoodPacking3BoxesTask">
+<td class="no">038</td>
+<td><div class="zh">把盒装食品装进收纳箱 </div><div lang="en" class="en">Pack boxed foods into the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/foodpacking_1bin_3box.py" aria-label="查看任务源码 FoodPacking3BoxesTask">FoodPacking3BoxesTask</a></td>
+<td class="scene">foodpacking_1bin_3box_3can.usda</td>
+<td class="tm">240 秒</td></tr>
+<tr data-demo="0" data-scene="foodpacking_1bin_3box_3can.usda" id="FoodPacking3CansTask">
+<td class="no">039</td>
+<td><div class="zh">把罐装食品装进收纳箱 </div><div lang="en" class="en">Pack canned foods into the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/foodpacking_1bin_3can.py" aria-label="查看任务源码 FoodPacking3CansTask">FoodPacking3CansTask</a></td>
+<td class="scene">foodpacking_1bin_3box_3can.usda</td>
+<td class="tm">240 秒</td></tr>
+<tr data-demo="0" data-scene="food_packing.usda" id="FoodPackingByColorTask">
+<td class="no">040</td>
+<td><div class="zh">黄色物品装进右边容器，蓝色物品装进左边容器 </div><div lang="en" class="en">Pack yellow objects in right container and blue object in the left container</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/food_packing_by_color_task.py" aria-label="查看任务源码 FoodPackingByColorTask">FoodPackingByColorTask</a></td>
+<td class="scene">food_packing.usda</td>
+<td class="tm">120 秒</td></tr>
+<tr data-demo="0" data-scene="fruits_out_of_basket.usda" id="FruitsGreenLimesOnPlateTask">
+<td class="no">041</td>
+<td><div class="zh">把所有绿色水果放到盘子上 </div><div lang="en" class="en">Put all the green fruit on the plate</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/fruits_green_limes_on_plate.py" aria-label="查看任务源码 FruitsGreenLimesOnPlateTask">FruitsGreenLimesOnPlateTask</a></td>
+<td class="scene">fruits_out_of_basket.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="fruits_in_basket.usda" id="FruitsMovingOrangeOrLimeTask">
+<td class="no">042</td>
+<td><div class="zh">把一个橙子或青柠放进木碗 </div><div lang="en" class="en">Move an orange or a lime to the wood bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/fruits_move_orange_or_lime.py" aria-label="查看任务源码 FruitsMovingOrangeOrLimeTask">FruitsMovingOrangeOrLimeTask</a></td>
+<td class="scene">fruits_in_basket.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="fruits_in_basket.usda" id="FruitsMovingTask">
+<td class="no">043</td>
+<td><div class="zh">把一个橙子放进白碗 </div><div lang="en" class="en">Move an orange to the white bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/fruits_move_orange.py" aria-label="查看任务源码 FruitsMovingTask">FruitsMovingTask</a></td>
+<td class="scene">fruits_in_basket.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="fruits_out_of_basket.usda" id="FruitsOnPlate3Task">
+<td class="no">044</td>
+<td><div class="zh">把三个水果放到盘子上 </div><div lang="en" class="en">Put three (3) fruits on the plate</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/fruits_to_plate_3.py" aria-label="查看任务源码 FruitsOnPlate3Task">FruitsOnPlate3Task</a></td>
+<td class="scene">fruits_out_of_basket.usda</td>
+<td class="tm">200 秒</td></tr>
+<tr data-demo="0" data-scene="fruits_out_of_basket.usda" id="FruitsOnPlateTask">
+<td class="no">045</td>
+<td><div class="zh">把所有水果放到盘子上 </div><div lang="en" class="en">Put all the fruits on the plate</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/fruits_to_plate.py" aria-label="查看任务源码 FruitsOnPlateTask">FruitsOnPlateTask</a></td>
+<td class="scene">fruits_out_of_basket.usda</td>
+<td class="tm">300 秒</td></tr>
+<tr data-demo="0" data-scene="fruits_in_basket.usda" id="FruitsOnionTask">
+<td class="no">046</td>
+<td><div class="zh">把洋葱放进木碗 </div><div lang="en" class="en">Put the onion in the wood bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/fruits_onion_to_bowl.py" aria-label="查看任务源码 FruitsOnionTask">FruitsOnionTask</a></td>
+<td class="scene">fruits_in_basket.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="fruits_in_basket.usda" id="FruitsOnionToPlateTask">
+<td class="no">047</td>
+<td><div class="zh">把洋葱放到盘子上 </div><div lang="en" class="en">Put the onion on the plate</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/fruits_onion_to_plate.py" aria-label="查看任务源码 FruitsOnionToPlateTask">FruitsOnionToPlateTask</a></td>
+<td class="scene">fruits_in_basket.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="fruits_out_of_basket.usda" id="FruitsOrangesOnPlateTask">
+<td class="no">048</td>
+<td><div class="zh">把所有橙子放到盘子上 </div><div lang="en" class="en">Put all the oranges on the plate</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/fruits_oranges_on_plate.py" aria-label="查看任务源码 FruitsOrangesOnPlateTask">FruitsOrangesOnPlateTask</a></td>
+<td class="scene">fruits_out_of_basket.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="breakfast_table.usda" id="GrabABagelTask">
+<td class="no">049</td>
+<td><div class="zh">抓起一个贝果 </div><div lang="en" class="en">Grab a bagel</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/grab_a_bagel.py" aria-label="查看任务源码 GrabABagelTask">GrabABagelTask</a></td>
+<td class="scene">breakfast_table.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="breakfast_table.usda" id="GrabAFruitTask">
+<td class="no">050</td>
+<td><div class="zh">拿起一个水果 </div><div lang="en" class="en">Pick up a fruit</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/grab_a_fruit.py" aria-label="查看任务源码 GrabAFruitTask">GrabAFruitTask</a></td>
+<td class="scene">breakfast_table.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="ladle_pot.usda" id="GreenSpoonsInPotTask">
+<td class="no">051</td>
+<td><div class="zh">把绿色勺子放进锅里 </div><div lang="en" class="en">Put the green spoons in the pot</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/green_spoons_in_pot.py" aria-label="查看任务源码 GreenSpoonsInPotTask">GreenSpoonsInPotTask</a></td>
+<td class="scene">ladle_pot.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="tools_container.usda" id="HammersInLeftBinTask">
+<td class="no">052</td>
+<td><div class="zh">把红锤和黑锤放进左边的收纳箱 </div><div lang="en" class="en">Put the red hammer and black hammer in the left bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/tool_organization_left_task.py" aria-label="查看任务源码 HammersInLeftBinTask">HammersInLeftBinTask</a></td>
+<td class="scene">tools_container.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="shelf_with_cleaning_products.usda" id="JugsOnShelfTask">
+<td class="no">053</td>
+<td><div class="zh">把所有提壶放上搁架 </div><div lang="en" class="en">Put all the jugs on the shelf</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/jugs_on_shelf_task.py" aria-label="查看任务源码 JugsOnShelfTask">JugsOnShelfTask</a></td>
+<td class="scene">shelf_with_cleaning_products.usda</td>
+<td class="tm">120 秒</td></tr>
+<tr data-demo="0" data-scene="workdesk_bin.usda" id="KeyboardOutOfBinTask">
+<td class="no">054</td>
+<td><div class="zh">把键盘从收纳箱里取出放到桌上 </div><div lang="en" class="en">Take the keyboard out of the bin and put it on the table</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/keyboard_out_of_bin_task.py" aria-label="查看任务源码 KeyboardOutOfBinTask">KeyboardOutOfBinTask</a></td>
+<td class="scene">workdesk_bin.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="butter_raisin_box_grey_bin.usda" id="LargerObjectRaisinBoxInBinTask">
+<td class="no">055</td>
+<td><div class="zh">把较大的物品放进灰色收纳箱 </div><div lang="en" class="en">Place the larger object in the grey bin.</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/bigger_object.py" aria-label="查看任务源码 LargerObjectRaisinBoxInBinTask">LargerObjectRaisinBoxInBinTask</a></td>
+<td class="scene">butter_raisin_box_grey_bin.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="workdesk.usda" id="MarkerInMugTask">
+<td class="no">056</td>
+<td><div class="zh">把白板笔放进马克杯 </div><div lang="en" class="en">Put the whiteboard marker in the mug</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/marker_in_mug_task.py" aria-label="查看任务源码 MarkerInMugTask">MarkerInMugTask</a></td>
+<td class="scene">workdesk.usda</td>
+<td class="tm">40 秒</td></tr>
+<tr data-demo="0" data-scene="workdesk.usda" id="MouseOnKeyboardTask">
+<td class="no">057</td>
+<td><div class="zh">把鼠标放到键盘上 </div><div lang="en" class="en">Put the computer mouse on the keyboard</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/mouse_on_keyboard.py" aria-label="查看任务源码 MouseOnKeyboardTask">MouseOnKeyboardTask</a></td>
+<td class="scene">workdesk.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="breakfast_table.usda" id="MoveBananaToBagelPlateTask">
+<td class="no">058</td>
+<td><div class="zh">把香蕉移到装贝果的盘子上 </div><div lang="en" class="en">Move the bananas to the bagel plate</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/move_banana_to_bagel_plate.py" aria-label="查看任务源码 MoveBananaToBagelPlateTask">MoveBananaToBagelPlateTask</a></td>
+<td class="scene">breakfast_table.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="mustard_raisin_box.usda" id="MustardAboveRaisinTask">
+<td class="no">059</td>
+<td><div class="zh">把芥末酱放在葡萄干盒上 </div><div lang="en" class="en">Place the mustard on the raisin box. </div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/mustard_above_raisin_task.py" aria-label="查看任务源码 MustardAboveRaisinTask">MustardAboveRaisinTask</a></td>
+<td class="scene">mustard_raisin_box.usda</td>
+<td class="tm">40 秒</td></tr>
+<tr data-demo="0" data-scene="two_bin.usda" id="MustardInLeftBinTask">
+<td class="no">060</td>
+<td><div class="zh">把芥末酱放进左边的收纳箱 </div><div lang="en" class="en">Put the mustard in the left bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/mustard_in_left_bin.py" aria-label="查看任务源码 MustardInLeftBinTask">MustardInLeftBinTask</a></td>
+<td class="scene">two_bin.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="two_bin.usda" id="MustardInRightBinTask">
+<td class="no">061</td>
+<td><div class="zh">把芥末酱放进右边的收纳箱 </div><div lang="en" class="en">Put the mustard in the right bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/mustard_in_right_bin.py" aria-label="查看任务源码 MustardInRightBinTask">MustardInRightBinTask</a></td>
+<td class="scene">two_bin.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="tools_container.usda" id="NonHammerToolsInRightBinTask">
+<td class="no">062</td>
+<td><div class="zh">把锤子以外的工具放进右边的收纳箱 </div><div lang="en" class="en">Put the non-hammer tools in the right bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/non_hammer_tools_in_right_bin.py" aria-label="查看任务源码 NonHammerToolsInRightBinTask">NonHammerToolsInRightBinTask</a></td>
+<td class="scene">tools_container.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="shelf_with_cleaning_products.usda" id="OneBottleInSquarePailTask">
+<td class="no">063</td>
+<td><div class="zh">把任一白色塑料瓶放进方桶 </div><div lang="en" class="en">Put any white plastic bottle in the square pail</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/one_bottle_in_square_pail.py" aria-label="查看任务源码 OneBottleInSquarePailTask">OneBottleInSquarePailTask</a></td>
+<td class="scene">shelf_with_cleaning_products.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="shelf_with_cleaning_products.usda" id="OneBottleOnShelfTask">
+<td class="no">064</td>
+<td><div class="zh">把任一白色塑料瓶放上搁架 </div><div lang="en" class="en">Put any white plastic bottle on the shelf</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/one_bottle_on_shelf_task.py" aria-label="查看任务源码 OneBottleOnShelfTask">OneBottleOnShelfTask</a></td>
+<td class="scene">shelf_with_cleaning_products.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="workdesk_bin.usda" id="PhoneOrRemoteInBinTask">
+<td class="no">065</td>
+<td><div class="zh">把手机或遥控器放进灰色收纳箱 </div><div lang="en" class="en">Put the phone or the remote in the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/phone_or_remote_in_bin_task.py" aria-label="查看任务源码 PhoneOrRemoteInBinTask">PhoneOrRemoteInBinTask</a></td>
+<td class="scene">workdesk_bin.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="mugs4_measuringcup_drill_bowl.usda" id="PickDrillTask">
+<td class="no">066</td>
+<td><div class="zh">拿起充电式电钻 </div><div lang="en" class="en">Pick up the cordless drill.</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/pick_drill.py" aria-label="查看任务源码 PickDrillTask">PickDrillTask</a></td>
+<td class="scene">mugs4_measuringcup_drill_bowl.usda</td>
+<td class="tm">40 秒</td></tr>
+<tr data-demo="0" data-scene="workdesk.usda" id="PickGlassesTask">
+<td class="no">067</td>
+<td><div class="zh">拿起眼镜 </div><div lang="en" class="en">Pick up the eye glasses</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/pick_glasses_task.py" aria-label="查看任务源码 PickGlassesTask">PickGlassesTask</a></td>
+<td class="scene">workdesk.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="cooking_table.usda" id="PickOrangeObjectTask">
+<td class="no">068</td>
+<td><div class="zh">拿起橙色量杯 </div><div lang="en" class="en">Pick up the orange measuring cup</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/cooking_orange_object.py" aria-label="查看任务源码 PickOrangeObjectTask">PickOrangeObjectTask</a></td>
+<td class="scene">cooking_table.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="blue.usda" id="PickUpBluePitcherTask">
+<td class="no">069</td>
+<td><div class="zh">拿起蓝色大水壶 </div><div lang="en" class="en">Pick up the large blue pitcher</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/pick_up_blue_pitcher.py" aria-label="查看任务源码 PickUpBluePitcherTask">PickUpBluePitcherTask</a></td>
+<td class="scene">blue.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="green.usda" id="PickUpGreenObjectTask">
+<td class="no">070</td>
+<td><div class="zh">拿起绿色蔬菜块 </div><div lang="en" class="en">Pick up the green vegetable block</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/pick_up_green_object.py" aria-label="查看任务源码 PickUpGreenObjectTask">PickUpGreenObjectTask</a></td>
+<td class="scene">green.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="ladle_pot.usda" id="PinkSpoonInPotTask">
+<td class="no">071</td>
+<td><div class="zh">把粉色意面勺放进锅里 </div><div lang="en" class="en">Put the pink spaghetti spoon in the pot</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/pink_spoon_in_pot.py" aria-label="查看任务源码 PinkSpoonInPotTask">PinkSpoonInPotTask</a></td>
+<td class="scene">ladle_pot.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="shelf_with_cleaning_products.usda" id="PlasticBottlesInSquarePailTask">
+<td class="no">072</td>
+<td><div class="zh">把所有小塑料瓶放进方桶 </div><div lang="en" class="en">Put all the small plastic bottles in the square pail</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/bottles_on_shelf_task.py" aria-label="查看任务源码 PlasticBottlesInSquarePailTask">PlasticBottlesInSquarePailTask</a></td>
+<td class="scene">shelf_with_cleaning_products.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="shelf_mugs_jug_bowl.usda" id="PutBowlOnShelfTopTask">
+<td class="no">073</td>
+<td><div class="zh">把大碗放到面前搁架上的任意位置 </div><div lang="en" class="en">Put the serving bowl anywhere on the shelf in front of you</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/put_bowl_on_shelf.py" aria-label="查看任务源码 PutBowlOnShelfTopTask">PutBowlOnShelfTopTask</a></td>
+<td class="scene">shelf_mugs_jug_bowl.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="shelf_mugs_jug_bowl.usda" id="PutMugsOnShelfTask">
+<td class="no">074</td>
+<td><div class="zh">把两个马克杯放上搁架 </div><div lang="en" class="en">Put the two mugs on the shelf</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/put_mugs_on_shelf.py" aria-label="查看任务源码 PutMugsOnShelfTask">PutMugsOnShelfTask</a></td>
+<td class="scene">shelf_mugs_jug_bowl.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="wire_shelf_mugs_plate_spatula.usda" id="PutTwoMugsOnShelfTask">
+<td class="no">075</td>
+<td><div class="zh">把两个马克杯放上金属网架 </div><div lang="en" class="en">Put two (2) mugs on the wire shelf</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/put_two_mugs_on_shelf.py" aria-label="查看任务源码 PutTwoMugsOnShelfTask">PutTwoMugsOnShelfTask</a></td>
+<td class="scene">wire_shelf_mugs_plate_spatula.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="cartons_in_crate.usda" id="RecycleCartonTask">
+<td class="no">076</td>
+<td><div class="zh">把可回收的纸盒放进灰色收纳箱 </div><div lang="en" class="en">Put the recyclable cartons in the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/recycle_cartons.py" aria-label="查看任务源码 RecycleCartonTask">RecycleCartonTask</a></td>
+<td class="scene">cartons_in_crate.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="cartons_on_box.usda" id="RecycleCartonsOnBoxTask">
+<td class="no">077</td>
+<td><div class="zh">把可回收的纸盒放到箱子上 </div><div lang="en" class="en">Put the cartons that can be recycled on the box</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/recycle_cartons_on_box.py" aria-label="查看任务源码 RecycleCartonsOnBoxTask">RecycleCartonsOnBoxTask</a></td>
+<td class="scene">cartons_on_box.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="cartons_in_vertical_crate.usda" id="RecycleCartonsVerticalCrateTask">
+<td class="no">078</td>
+<td><div class="zh">把可回收的纸盒放进竖放的周转箱 </div><div lang="en" class="en">Put the cartons that can be recycled in the vertical crate</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/recycle_cartons_vertical_crate.py" aria-label="查看任务源码 RecycleCartonsVerticalCrateTask">RecycleCartonsVerticalCrateTask</a></td>
+<td class="scene">cartons_in_vertical_crate.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="rubiks_cube_banana_bowl_mug_bin.usda" id="RedDishesInBinTask">
+<td class="no">079</td>
+<td><div class="zh">把红色餐具放进灰色收纳箱 </div><div lang="en" class="en">Put the red dishware in the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/red_dishes_in_bin.py" aria-label="查看任务源码 RedDishesInBinTask">RedDishesInBinTask</a></td>
+<td class="scene">rubiks_cube_banana_bowl_mug_bin.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="rubiks_cube_banana_bowl_mug_bin.usda" id="RedItemsInBinTask">
+<td class="no">080</td>
+<td><div class="zh">把所有红色物品放进灰色收纳箱 </div><div lang="en" class="en">Put all the red things in the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/red_items_in_bin.py" aria-label="查看任务源码 RedItemsInBinTask">RedItemsInBinTask</a></td>
+<td class="scene">rubiks_cube_banana_bowl_mug_bin.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="mugs4_measuringcup_drill_bowl.usda" id="ReorientAllMugsTask">
+<td class="no">081</td>
+<td><div class="zh">把所有马克杯摆正，杯口朝上 </div><div lang="en" class="en">Reorient all the mugs upright so that the opening is facing upwards.</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/reorient_all_mugs_task.py" aria-label="查看任务源码 ReorientAllMugsTask">ReorientAllMugsTask</a></td>
+<td class="scene">mugs4_measuringcup_drill_bowl.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="shelf_with_cleaning_products.usda" id="ReorientJugTask">
+<td class="no">082</td>
+<td><div class="zh">把提壶立起来 </div><div lang="en" class="en">Stand the jug upright</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/reorient_jug.py" aria-label="查看任务源码 ReorientJugTask">ReorientJugTask</a></td>
+<td class="scene">shelf_with_cleaning_products.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="mugs4_measuringcup_drill_bowl.usda" id="ReorientRedMugTask">
+<td class="no">083</td>
+<td><div class="zh">把红色马克杯摆正，杯口朝上 </div><div lang="en" class="en">Put the red mug upright so that the opening is facing upwards.</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/reorient_red_mugs_task.py" aria-label="查看任务源码 ReorientRedMugTask">ReorientRedMugTask</a></td>
+<td class="scene">mugs4_measuringcup_drill_bowl.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="mugs4_measuringcup_drill_bowl_v2.usda" id="ReorientWhiteMugsTask">
+<td class="no">084</td>
+<td><div class="zh">把所有白色马克杯摆正，杯口朝上 </div><div lang="en" class="en">Make sure all the white mugs are upright so that the opening is facing upwards.</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/reorient_white_mugs.py" aria-label="查看任务源码 ReorientWhiteMugsTask">ReorientWhiteMugsTask</a></td>
+<td class="scene">mugs4_measuringcup_drill_bowl_v2.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="rubiks_cube_banana_bowl.usda" id="RubiksCubeAndBananaTask">
+<td class="no">085</td>
+<td><div class="zh">把魔方和香蕉放进碗里 </div><div lang="en" class="en">Put the cube and the banana in the bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/rubiks_cube_and_banana_task.py" aria-label="查看任务源码 RubiksCubeAndBananaTask">RubiksCubeAndBananaTask</a></td>
+<td class="scene">rubiks_cube_banana_bowl.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="rubiks_cube_banana_bowl.usda" id="RubiksCubeBehindBowlTask">
+<td class="no">086</td>
+<td><div class="zh">把魔方放到碗后面 </div><div lang="en" class="en">Put the rubiks cube behind the bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/rubiks_cube_behind_bowl.py" aria-label="查看任务源码 RubiksCubeBehindBowlTask">RubiksCubeBehindBowlTask</a></td>
+<td class="scene">rubiks_cube_banana_bowl.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="rubiks_cube_banana_bowl.usda" id="RubiksCubeInFrontOfBowlTask">
+<td class="no">087</td>
+<td><div class="zh">把魔方放到碗前面 </div><div lang="en" class="en">Put the rubiks cube in front of the bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/rubiks_cube_in_front_of_bowl.py" aria-label="查看任务源码 RubiksCubeInFrontOfBowlTask">RubiksCubeInFrontOfBowlTask</a></td>
+<td class="scene">rubiks_cube_banana_bowl.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="rubiks_cube_banana_bowl.usda" id="RubiksCubeLeftOfBowlTask">
+<td class="no">088</td>
+<td><div class="zh">把魔方放到碗左边 </div><div lang="en" class="en">Put the rubiks cube to the left of the bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/rubiks_cube_left_of_bowl.py" aria-label="查看任务源码 RubiksCubeLeftOfBowlTask">RubiksCubeLeftOfBowlTask</a></td>
+<td class="scene">rubiks_cube_banana_bowl.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="rubiks_cube_banana_bowl.usda" id="RubiksCubeOrBananaTask">
+<td class="no">089</td>
+<td><div class="zh">把魔方或香蕉放进碗里 </div><div lang="en" class="en">Put the cube or the banana in the bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/rubiks_cube_or_banana_task.py" aria-label="查看任务源码 RubiksCubeOrBananaTask">RubiksCubeOrBananaTask</a></td>
+<td class="scene">rubiks_cube_banana_bowl.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="rubiks_cube_banana_bowl_mug_bin.usda" id="RubiksCubeRightOfBowlTask">
+<td class="no">090</td>
+<td><div class="zh">把魔方放到碗右边 </div><div lang="en" class="en">Put the rubiks cube to the right of the bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/rubiks_cube_right_of_bowl.py" aria-label="查看任务源码 RubiksCubeRightOfBowlTask">RubiksCubeRightOfBowlTask</a></td>
+<td class="scene">rubiks_cube_banana_bowl_mug_bin.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="1" data-scene="rubiks_cube_bowl.usda" id="RubiksCubeTask">
+<td class="no">091</td>
+<td><div class="zh">把魔方放进碗里 <span class="flag">本次试跑</span></div><div lang="en" class="en">Put the cube in the bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/rubiks_cube_task.py" aria-label="查看任务源码 RubiksCubeTask">RubiksCubeTask</a></td>
+<td class="scene">rubiks_cube_bowl.usda</td>
+<td class="tm">40 秒</td></tr>
+<tr data-demo="0" data-scene="rubiks_cube_banana_bowl.usda" id="RubiksCubeThenBananaTask">
+<td class="no">092</td>
+<td><div class="zh">先把魔方放进碗里，再放入香蕉 </div><div lang="en" class="en">Put the cube then the banana in the bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/rubiks_cube_then_banana.py" aria-label="查看任务源码 RubiksCubeThenBananaTask">RubiksCubeThenBananaTask</a></td>
+<td class="scene">rubiks_cube_banana_bowl.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="toys_cleanup.usda" id="RubiksCubesInBinTask">
+<td class="no">093</td>
+<td><div class="zh">把所有魔方收进箱子 </div><div lang="en" class="en">Sort all rubiks cubes into the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/rubiks_cubes_in_bin.py" aria-label="查看任务源码 RubiksCubesInBinTask">RubiksCubesInBinTask</a></td>
+<td class="scene">toys_cleanup.usda</td>
+<td class="tm">120 秒</td></tr>
+<tr data-demo="0" data-scene="bottles_crate.usda" id="SauceBottlesCrateTask">
+<td class="no">094</td>
+<td><div class="zh">把红色烧烤酱瓶放进周转箱 </div><div lang="en" class="en">Put the red bbq sauce bottle in the crate</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/sauce_bottles_crate_task.py" aria-label="查看任务源码 SauceBottlesCrateTask">SauceBottlesCrateTask</a></td>
+<td class="scene">bottles_crate.usda</td>
+<td class="tm">40 秒</td></tr>
+<tr data-demo="0" data-scene="clutter_fruit_bottle_bluebin.usda" id="SmallPumpkinInBinTask">
+<td class="no">095</td>
+<td><div class="zh">把小南瓜放进收纳箱 </div><div lang="en" class="en">Put the small pumpkin in the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/clutter_small_pumpkin_task.py" aria-label="查看任务源码 SmallPumpkinInBinTask">SmallPumpkinInBinTask</a></td>
+<td class="scene">clutter_fruit_bottle_bluebin.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="butter_raisin_box_grey_bin.usda" id="SmallerObjectButterInBinTask">
+<td class="no">096</td>
+<td><div class="zh">把较小的物品放进灰色收纳箱 </div><div lang="en" class="en">Place the smaller object in the grey bin.</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/smaller_object.py" aria-label="查看任务源码 SmallerObjectButterInBinTask">SmallerObjectButterInBinTask</a></td>
+<td class="scene">butter_raisin_box_grey_bin.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="workdesk_bin.usda" id="SmartphoneInBinTask">
+<td class="no">097</td>
+<td><div class="zh">把智能手机放进灰色收纳箱 </div><div lang="en" class="en">Put the smartphone in the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/smartphone_in_bin_task.py" aria-label="查看任务源码 SmartphoneInBinTask">SmartphoneInBinTask</a></td>
+<td class="scene">workdesk_bin.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="workdesk_bin.usda" id="SpoonInMugTask">
+<td class="no">098</td>
+<td><div class="zh">把木碗里的金属勺放进马克杯 </div><div lang="en" class="en">Put the metal spoon that&#x27;s in the wooden bowl in the mug</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/spoon_in_mug_task.py" aria-label="查看任务源码 SpoonInMugTask">SpoonInMugTask</a></td>
+<td class="scene">workdesk_bin.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="ladle_pot.usda" id="SpoonsInPotTask">
+<td class="no">099</td>
+<td><div class="zh">把所有无孔盛菜勺放进锅里 </div><div lang="en" class="en">Put all of the serving spoons with no holes in the pot</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/spoons_in_pot.py" aria-label="查看任务源码 SpoonsInPotTask">SpoonsInPotTask</a></td>
+<td class="scene">ladle_pot.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="1" data-scene="rubiks_cube_3.usda" id="Stack3RubiksCubeTask">
+<td class="no">100</td>
+<td><div class="zh">把三个魔方叠成一座塔 <span class="flag">本次试跑</span></div><div lang="en" class="en">Stack the rubiks cubes in a tower</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/rubiks_cube_stacking_task.py" aria-label="查看任务源码 Stack3RubiksCubeTask">Stack3RubiksCubeTask</a></td>
+<td class="scene">rubiks_cube_3.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="mugs4_measuringcup_drill_bowl.usda" id="StackWhiteMugsTask">
+<td class="no">101</td>
+<td><div class="zh">把白色马克杯叠起来 </div><div lang="en" class="en">Stack the white mugs on top of each other.</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/stack_white_mugs_task.py" aria-label="查看任务源码 StackWhiteMugsTask">StackWhiteMugsTask</a></td>
+<td class="scene">mugs4_measuringcup_drill_bowl.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="toys_cleanup.usda" id="StackYellowOnRedTask">
+<td class="no">102</td>
+<td><div class="zh">把黄色积木叠到红色积木上 </div><div lang="en" class="en">Stack the yellow block on the red block</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/stack_yellow_on_red.py" aria-label="查看任务源码 StackYellowOnRedTask">StackYellowOnRedTask</a></td>
+<td class="scene">toys_cleanup.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="mugs4_measuringcup_drill_bowl_v2.usda" id="TakeMeasuringSpoonOutTask">
+<td class="no">103</td>
+<td><div class="zh">从红碗里取出白色量勺放到桌上 </div><div lang="en" class="en">Take the white colored measuring spoon out of the red bowl and put it on the table.</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/take_measuring_spoon_out.py" aria-label="查看任务源码 TakeMeasuringSpoonOutTask">TakeMeasuringSpoonOutTask</a></td>
+<td class="scene">mugs4_measuringcup_drill_bowl_v2.usda</td>
+<td class="tm">40 秒</td></tr>
+<tr data-demo="0" data-scene="mugs_on_shelf.usda" id="TakeMugsOffOfShelfTask">
+<td class="no">104</td>
+<td><div class="zh">把马克杯从搁架上取下 </div><div lang="en" class="en">Take the mugs off the shelf</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/take_mugs_off_of_shelf.py" aria-label="查看任务源码 TakeMugsOffOfShelfTask">TakeMugsOffOfShelfTask</a></td>
+<td class="scene">mugs_on_shelf.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="wire_shelf_mugs_plate_spatula.usda" id="TakeSpatulaOffShelfTask">
+<td class="no">105</td>
+<td><div class="zh">把锅铲从搁架上取下放到桌上 </div><div lang="en" class="en">Take the spatula off the shelf and put it on the table</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/take_spatula_off_shelf.py" aria-label="查看任务源码 TakeSpatulaOffShelfTask">TakeSpatulaOffShelfTask</a></td>
+<td class="scene">wire_shelf_mugs_plate_spatula.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="workdesk_snacks.usda" id="ThrowAwayAppleTask">
+<td class="no">106</td>
+<td><div class="zh">扔掉苹果 </div><div lang="en" class="en">Throw away the apple</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/throw_away_apple_task.py" aria-label="查看任务源码 ThrowAwayAppleTask">ThrowAwayAppleTask</a></td>
+<td class="scene">workdesk_snacks.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="workdesk_snacks.usda" id="ThrowAwaySnacksTask">
+<td class="no">107</td>
+<td><div class="zh">把零食收进箱子 </div><div lang="en" class="en">Put away the snacks in the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/throw_away_snacks_task.py" aria-label="查看任务源码 ThrowAwaySnacksTask">ThrowAwaySnacksTask</a></td>
+<td class="scene">workdesk_snacks.usda</td>
+<td class="tm">120 秒</td></tr>
+<tr data-demo="0" data-scene="tools_container.usda" id="ToolOrganizationBothTask">
+<td class="no">108</td>
+<td><div class="zh">把锤子放进右边的收纳箱，别碰其他物品 </div><div lang="en" class="en">Put hammers in the right bin and do not touch anything else</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/tool_organization_both_task.py" aria-label="查看任务源码 ToolOrganizationBothTask">ToolOrganizationBothTask</a></td>
+<td class="scene">tools_container.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="tools_container.usda" id="ToolOrganizationTask">
+<td class="no">109</td>
+<td><div class="zh">把红锤和黑锤放进左边的收纳箱 </div><div lang="en" class="en">Put the red hammer and black hammer in the left bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/tool_organization_task.py" aria-label="查看任务源码 ToolOrganizationTask">ToolOrganizationTask</a></td>
+<td class="scene">tools_container.usda</td>
+<td class="tm">180 秒</td></tr>
+<tr data-demo="0" data-scene="tools_picking.usda" id="ToolsPickingAllHammersTask">
+<td class="no">110</td>
+<td><div class="zh">取出所有锤子放到桌上 </div><div lang="en" class="en">Take out all the hammers and put them on the table</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/tools_picking_all_hammers.py" aria-label="查看任务源码 ToolsPickingAllHammersTask">ToolsPickingAllHammersTask</a></td>
+<td class="scene">tools_picking.usda</td>
+<td class="tm">240 秒</td></tr>
+<tr data-demo="0" data-scene="tools_picking.usda" id="ToolsPickingDrillTask">
+<td class="no">111</td>
+<td><div class="zh">选出充电式电钻放到桌上 </div><div lang="en" class="en">Select the cordless drill and put it on the table</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/tools_picking_drill.py" aria-label="查看任务源码 ToolsPickingDrillTask">ToolsPickingDrillTask</a></td>
+<td class="scene">tools_picking.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="tools_picking.usda" id="ToolsPickingHammerTask">
+<td class="no">112</td>
+<td><div class="zh">选出蓝色锤子放到桌上 </div><div lang="en" class="en">Select the blue hammer and put it on the table</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/tools_picking_hammer.py" aria-label="查看任务源码 ToolsPickingHammerTask">ToolsPickingHammerTask</a></td>
+<td class="scene">tools_picking.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="workdesk_bin.usda" id="ToyInBinTask">
+<td class="no">113</td>
+<td><div class="zh">把蜥蜴玩偶收进箱子 </div><div lang="en" class="en">Put the lizard away in the bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/lizard_in_bin_task.py" aria-label="查看任务源码 ToyInBinTask">ToyInBinTask</a></td>
+<td class="scene">workdesk_bin.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="mug_banana_ketchup_bowl_rubiks3_bin.usda" id="UnstackRubiksCubeTask">
+<td class="no">114</td>
+<td><div class="zh">把叠成塔的魔方分开 </div><div lang="en" class="en">Unstack the rubiks cube tower</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/unstack_rubiks_cube.py" aria-label="查看任务源码 UnstackRubiksCubeTask">UnstackRubiksCubeTask</a></td>
+<td class="scene">mug_banana_ketchup_bowl_rubiks3_bin.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="breakfast_table.usda" id="UtensilsInMugTask">
+<td class="no">115</td>
+<td><div class="zh">把叉子和勺子放进陶瓷杯 </div><div lang="en" class="en">Put the fork and spoon in the ceramicmug</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/utensils_in_mug.py" aria-label="查看任务源码 UtensilsInMugTask">UtensilsInMugTask</a></td>
+<td class="scene">breakfast_table.usda</td>
+<td class="tm">90 秒</td></tr>
+<tr data-demo="0" data-scene="objects_around_table.usda" id="WhiteMugInCenterOfTableTask">
+<td class="no">116</td>
+<td><div class="zh">把白色马克杯放到桌面中央 </div><div lang="en" class="en">Put the white mug in the center of the table.</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/white_mug_in_center_of_table.py" aria-label="查看任务源码 WhiteMugInCenterOfTableTask">WhiteMugInCenterOfTableTask</a></td>
+<td class="scene">objects_around_table.usda</td>
+<td class="tm">30 秒</td></tr>
+<tr data-demo="0" data-scene="mugs2_bananas2_ketchup_rubiks3_bin.usda" id="WhiteMugsInBinTask">
+<td class="no">117</td>
+<td><div class="zh">收好白色马克杯 </div><div lang="en" class="en">Clean up the white mugs</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/white_mugs_in_bin.py" aria-label="查看任务源码 WhiteMugsInBinTask">WhiteMugsInBinTask</a></td>
+<td class="scene">mugs2_bananas2_ketchup_rubiks3_bin.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="fruits_in_basket.usda" id="WoodSpatulaToBowlTask">
+<td class="no">118</td>
+<td><div class="zh">把木铲放进碗里 </div><div lang="en" class="en">Put the wooden spatula in the bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/wood_spatula_to_bowl.py" aria-label="查看任务源码 WoodSpatulaToBowlTask">WoodSpatulaToBowlTask</a></td>
+<td class="scene">fruits_in_basket.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="mug_banana_ketchup_bowl_rubiks3_bin.usda" id="YellowAndWhiteObjectsInBinTask">
+<td class="no">119</td>
+<td><div class="zh">把所有白色和黄色物品放进灰色收纳箱 </div><div lang="en" class="en">Put all white objects and yellow objects in the grey bin</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/yellow_and_white_objects_in_bin.py" aria-label="查看任务源码 YellowAndWhiteObjectsInBinTask">YellowAndWhiteObjectsInBinTask</a></td>
+<td class="scene">mug_banana_ketchup_bowl_rubiks3_bin.usda</td>
+<td class="tm">60 秒</td></tr>
+<tr data-demo="0" data-scene="breakfast_table.usda" id="YogurtInBowlTask">
+<td class="no">120</td>
+<td><div class="zh">把小杯红色包装的酸奶放进红碗 </div><div lang="en" class="en">Put the small red yogurt in the red bowl</div></td>
+<td class="source"><a href="robolab_runtime/RoboLab/robolab/tasks/benchmark/yogurt_in_bowl.py" aria-label="查看任务源码 YogurtInBowlTask">YogurtInBowlTask</a></td>
+<td class="scene">breakfast_table.usda</td>
+<td class="tm">40 秒</td></tr></tbody></table>
+<div id="empty" hidden>没有找到匹配的任务。请更换关键词或清空筛选。</div>
+<footer>RoboLab 0.3.1 · ad45d4f　/　时限取自各任务的 episode_length_s。场景文件名按源码列出，清单本身不代表所有资源已下载。</footer>
+</main>
+<script>
+const byId = s => document.getElementById(s);
+const q=byId('q'),sc=byId('sc'),demo=byId('demo');
+const entries=Array.from(document.querySelectorAll('tbody tr')).map(tr=>[tr,tr.textContent.toLocaleLowerCase()]);
+function filterRows(){
+ const terms=q.value.trim().toLocaleLowerCase().split(/\s+/);
+ const exact=terms.length===1 && entries.some(([tr])=>tr.id.toLowerCase()===terms[0]);
+ let total=0;
+ for(const [tr,text] of entries){
+   tr.hidden=(demo.checked && tr.dataset.demo!=='1') || (sc.value && tr.dataset.scene!==sc.value) || (exact ? tr.id.toLowerCase()!==terms[0] : !terms.every(term=>text.includes(term)));
+   if(!tr.hidden) total++;
+ }
+ byId('count').textContent='显示 '+total+' / '+entries.length+' 项';
+ byId('empty').hidden=total>0;
+}
+q.addEventListener('input',filterRows);
+sc.addEventListener('change',filterRows);
+demo.addEventListener('change',filterRows);
+byId('clear').addEventListener('click',()=>{q.value='';sc.value='';demo.checked=false;filterRows();q.focus()});
+filterRows();
+</script>
+</html>

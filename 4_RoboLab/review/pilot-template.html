@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fast-RUA 4B · RoboLab 试跑记录</title>
+<style>
+:root{color-scheme:light;--fg:#162e3a;--soft:#55707c;--bg:#f3f6f4;--line:#d9e3e2;--paper:white;--ok:#006d56;--err:#ab451b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 system-ui,"Noto Sans CJK SC",sans-serif}main{max-width:1100px;margin:auto;padding:32px 4vw 54px}header,article{margin-bottom:24px}h1,h2,p,figure{margin:0}h1{font-size:clamp(24px,4.2vw,34px);letter-spacing:-.03em;font-weight:680}h2{font-size:20px;font-weight:630}p,figcaption,small{color:var(--soft)}a{color:var(--ok);text-underline-offset:3px}nav,.row,.ctrl{display:flex;align-items:center;gap:10px 18px;flex-wrap:wrap}nav{margin:12px 0}article{border:1px solid var(--line);border-radius:14px;background:var(--paper);padding:clamp(12px,2.2vw,22px)}.top{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}.status{font-weight:700;color:var(--ok)}.fail{color:var(--err)}.row{margin:6px 0 14px;font-variant-numeric:tabular-nums}.photos{display:grid;grid-template-columns:1fr 1fr;gap:12px}img{display:block;width:100%;height:auto;border-radius:8px;aspect-ratio:16/9;object-fit:contain;background:#101c23}figcaption{font-size:13px;margin:5px 0}button{font:inherit;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:7px;padding:5px 11px;cursor:pointer}button:disabled{opacity:.4;cursor:default}input{flex:1;min-width:100px;accent-color:var(--ok);cursor:pointer}.ctrl{margin:8px 0 0;gap:8px}.when{margin:8px 0;color:var(--fg);font-variant-numeric:tabular-nums}details{margin:10px 0;border-top:1px solid var(--line);padding-top:10px}pre{padding:14px;background:var(--bg);border-radius:8px;white-space:pre-wrap;word-break:break-word;font:13px/1.6 ui-monospace,monospace}summary{cursor:pointer;color:var(--ok)}.navlink{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px} @media(max-width:540px){.photos{grid-template-columns:1fr}main{padding:15px 10px}.ctrl button{padding:5px 8px}h2{font-size:18px}}
+</style>
+<main>
+<header><p>2026 年 12 月 15 日　 /　Fast-RUA-4B-SFT</p><h1>RoboLab 单臂试跑</h1>
+<p>两个任务各一次，种子 0，默认场景。可按轮次查看 Qwen 写的代码、工具返回值和相机画面。</p>
+<nav><a href="tasks-120.html">120 项任务中文索引</a><a href="review/robodojo-56.csv">RoboDojo 56 局重复代码统计</a></nav></header>
+<div id="runs"></div>
+<p>仿真以每秒 15 个控制步运行。实耗时间含仿真启动和模型推理。样本只有两局，无法推断完整测试的成功率。</p>
+</main>
+<script>
+const data=$DATA$;
+const mount=document.querySelector('#runs');
+for(const a of data) {
+ const elem=document.createElement('article'); mount.append(elem);
+ elem.id=a.task;
+ const label=a.done?(a.valid?(a.success?'成功':'未完成'):'评测异常'):(a.folder?'运行中':'等待启动');
+ elem.innerHTML='<div class="top"><h2>'+String(a.number).padStart(3,'0')+'　'+a.name+'</h2><span class="status '+(a.done&&!a.success?'fail':'')+'">'+label+'</span></div><div class="row"><span>'+a.task+'</span><span>'+a.step+' / '+a.limit+' 步</span><span>'+a.turns+' 轮</span>'+(a.done?'<span>'+a.seconds+' 秒</span>':'')+'</div>';
+ if(a.progress) {
+  const detail=document.createElement('p');
+  detail.textContent=a.progress+(a.end==='time_limit'?'。已用完仿真步数。':'。');
+  detail.style.marginBottom='10px';
+  elem.append(detail);
+ }
+ if(!a.frames.length) continue;
+ elem.insertAdjacentHTML('beforeend','<div class="photos"><figure><img alt="肩后相机"><figcaption>肩后相机</figcaption></figure><figure><img alt="腕部相机"><figcaption>腕部相机</figcaption></figure></div><div class="ctrl"><button>开局</button><button>上一轮</button><input aria-label="动作画面选择" type="range" min="0" step="1"><button>下一轮</button><button>末轮</button></div><p class="when" aria-live="polite"></p><details><summary>查看这一轮的 Qwen 代码和工具反馈</summary><pre></pre><pre></pre></details><div class="navlink"></div>');
+ const controls=elem.querySelectorAll('button'), photos=elem.querySelectorAll('img'), bar=elem.querySelector('input'), panes=elem.querySelectorAll('pre');
+ const end=a.frames.length-1;bar.max=end;
+ const update=(j)=>{
+  const i=Math.max(0,Math.min(j,end));bar.value=i;
+  const f=a.frames[i];
+  photos.forEach((el,k)=>el.src=f.imgs[k]);
+  controls.forEach((b,k)=>b.disabled=k<2?i===0:i===end);
+  elem.querySelector('.when').textContent=(i?'第 '+f.i+' 轮 · 第 '+f.step+' 步'+(f.fresh?'':' · 沿用最近画面'):'初始画面');
+  elem.querySelector('details').hidden=i===0;
+  panes[0].textContent=f.code;panes[1].textContent=f.output;
+ };
+ bar.oninput=()=>update(+bar.value);
+ controls.forEach((b,k)=>b.onclick=()=>update([0,+bar.value-1,+bar.value+1,end][k]));update(end);
+ for(const [f,t] of [['native_result.json','原生判分'],['result.json','运行报告'],['cells.jsonl','全部代码和反馈'],['prompt.md','原始提示词']]){
+  if((!a.done && f.endsWith('.json')) || (f==='native_result.json' && !a.progress))continue;
+  const link=document.createElement('a');link.href=a.folder+'/'+f;link.textContent=t;elem.querySelector('.navlink').append(link)
+ }
+}
+</script></html>

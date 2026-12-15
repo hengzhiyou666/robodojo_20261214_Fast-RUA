@@ -1,0 +1,16 @@
+# Keep the installed NVIDIA checkout, environments, weights, caches, logs and runs local.
+/*
+!/.gitignore
+!/README.md
+!/tasks-120.html
+!/bin/
+/bin/*
+!/bin/inside.sh
+!/bin/kit-check.py
+!/bin/run-limited.sh
+!/bin/run-two.py
+!/review/
+/review/*
+!/review/inspect_runs.py
+!/review/pilot-template.html
+!/review/pilot.py
