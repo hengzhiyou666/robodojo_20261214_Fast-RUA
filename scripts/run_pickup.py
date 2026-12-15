@@ -78,15 +78,11 @@ def stop(proc):
             continue
 
 
-def main(a):
-    preflight(a)
-    if a.check:
-        return
+@contextlib.contextmanager
+def local_services(a, out, *, model_env=None, sam3_args=()):
+    """Share the same local inference configuration with multi-layout evaluations."""
     if not LINK.exists():
         LINK.symlink_to(os.path.relpath(TARGET, LINK.parent), target_is_directory=True)
-    name = f"fast_rua_4b_{a.task}_s{a.seed}_l{a.layout}_{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
-    out = FAST / "runs" / name
-    out.mkdir(parents=True)
     section("启动模型服务")
     print("[运行目录]", out, flush=True)
     print("[加载] Fast-RUA-4B-SFT（Qwen3.5）和 SAM3…", flush=True)
@@ -99,7 +95,7 @@ def main(a):
             del env[key]
     env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1",
                HF_HUB_DISABLE_TELEMETRY="1", RUA_HARNESS_ENV=str(ROOT / "scripts/env.sh"),
-               RUA_HARNESS_RESULT_DIR=str(out / "results"), ROBODOJO_RUN_ID=name,
+               RUA_HARNESS_RESULT_DIR=str(out / "results"), ROBODOJO_RUN_ID=out.name,
                HEADLESS="1" if a.headless else "0", LIVESTREAM="0",
                MODEL_PORT=str(a.model_port), SAM3_PORT=str(a.sam3_port),
                TMPDIR=str(out / "tmp"), NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
@@ -109,15 +105,18 @@ def main(a):
          str(MODEL), "--host", "127.0.0.1", "--port", str(a.model_port), "--device", "cuda:0",
          "--dtype", "bfloat16", "--attn-implementation", "sdpa", "--reasoning", "off"]),
         ("sam3", a.sam3_port, [str(H / "services/sam3_server.py"), "--port", str(a.sam3_port),
-         "--checkpoint", str(SAM)]),
+         "--checkpoint", str(SAM), *sam3_args]),
     ]
     with contextlib.ExitStack() as stack:
         running = []
         for label, port, args in services:
             logfile = out / (label + ".log")
             log = stack.enter_context(logfile.open("w"))
+            service_env = {**env, "CUDA_VISIBLE_DEVICES": str(a.gpu)}
+            if label == "model-server" and model_env:
+                service_env.update(model_env)
             proc = sp.Popen([str(V / label / "bin/python"), "-IB", *args], cwd=FAST,
-                            env={**env, "CUDA_VISIBLE_DEVICES": str(a.gpu)}, start_new_session=True,
+                            env=service_env, start_new_session=True,
                             stdout=log, stderr=sp.STDOUT, stdin=sp.DEVNULL)
             stack.callback(stop, proc)
             running.append((proc, port, logfile, label))
@@ -136,6 +135,17 @@ def main(a):
                     time.sleep(1)
             else:
                 raise RuntimeError(f"Startup timed out. See {logfile}")
+        yield env, running
+
+
+def main(a):
+    preflight(a)
+    if a.check:
+        return
+    name = f"fast_rua_4b_{a.task}_s{a.seed}_l{a.layout}_{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
+    out = FAST / "runs" / name
+    out.mkdir(parents=True)
+    with local_services(a, out) as (env, running), contextlib.ExitStack() as stack:
         if a.services_only:
             return
         section("启动 Isaac Sim")

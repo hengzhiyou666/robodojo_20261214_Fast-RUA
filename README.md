@@ -103,6 +103,34 @@ python3 scripts/run_pickup.py --headless
 - 本地端口默认为 18080 和 18300。端口忙时可以传入 `--model-port 18081 --sam3-port 18301`。
 - 返回码 0 表示抓取成功，2 表示任务未成功或参数无效。启动失败时查看终端给出的日志路径。
 
+## 批量评测 6 个任务
+
+在空闲的单卡上运行。评测采用与单场相同的 4B 权重、SAM3、推理设置和任务判定，每场单独启动无窗口仿真、模型和 SAM3。下一场启动前，脚本会检查上一场的 GPU 进程是否已退出，并打印当前可用显存。批量脚本会让模型进程更积极地回收显存缓存，给切换场景预留空间。
+
+```bash
+python3 scripts/benchmark_4b.py --check
+python3 scripts/benchmark_4b.py
+```
+
+默认使用种子 0 和布局 10–19，依次测试 `general_pickup`、`stack_blocks_by_language`、`stack_blocks`、`stack_bowls`、`swap_blocks`、`cover_blocks`。要单独测试某个任务或补跑中断后尚未开始的场景，可以指定任务名和布局编号。
+
+```bash
+python3 scripts/benchmark_4b.py --tasks general_pickup --layouts 15 16 17 18 19
+```
+
+**场景差异**　只读官方场景，按布局内容去重，保留每种摆法的第一个编号。种子 0、布局 10–19 范围内，`cover_blocks` 只有 6 种不同的摆法，使用 10、12、13、14、15、18。其余 5 个任务各 10 场，总计 56 场。按场次统计成功率时，所有成功次数除以 56。按任务等权统计时，取 6 个任务各自成功率的算术平均值。
+
+**内存与显存**　批量脚本在每场前检查系统可用内存，低于 18 GiB 时等待。每场只缓存最近 8 张图像的 SAM3 特征，空闲显存缓存超过 64 MiB 时让 SAM3 释放缓存。需要旧图像时可按原图重新编码。该设置不改变发给 4B 的图像窗口、评测步数或模型精度。批量脚本不启用 CUDA 统一内存。
+
+在支持用户级 systemd 和 cgroup v2 的 32 GB 主机上，可用下列命令为整组评测进程限制系统内存和交换空间。限制只在这次运行中生效。单场推理的上下文增长仍可能耗尽 GPU 显存。
+
+```bash
+systemd-run --user --scope -p MemoryHigh=18G -p MemoryMax=21G -p MemorySwapMax=1G \
+  python3 scripts/benchmark_4b.py
+```
+
+每场的 `0_Fast-RUA/runs/sweep4b_*/plan.json` 记录布局和原始文件 SHA-256。每个任务完成后会比对 RuaHarness 与 RoboDojo 的逐场成功标记，再输出成功数与成功率。只按成功标记计算，部分得分不算成功。官方论文 [§4.3](https://arxiv.org/html/2612.06021v1#S4.SS3) 中的 4B 成绩来自 RoboLab-120，无法用作这 6 个 RoboDojo 任务的同条件基准。
+
 ## 查看结果
 
 在 `0_Fast-RUA/runs/<运行名>/results/<任务记录>/` 中查看结果文件。仿真视频位于 `3_benchmark/RoboDojo/eval_result/`，运行名相同。两项推理服务的日志在运行目录中，评测日志位于 `0_Fast-RUA/harness/logs/`。
