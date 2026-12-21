@@ -73,6 +73,8 @@ class EpisodeTests(unittest.TestCase):
         self.assertEqual(raw[2]["tool_calls"][0]["function"]["name"], "robot")
         events = [json.loads(line) for line in (self.ep.rec.dir / "events.jsonl").read_text().splitlines()]
         offered = [e["available_tools"] for e in events if e["kind"] == "context"]
+        self.assertEqual([e["replies_left"] for e in events if e["kind"] == "context"], [4, 3, 2, 1])
+        self.assertIn("replies left, including this one: 1", prompts[-1][-1]["content"])
         self.assertEqual(len(offered), len(prompts))
         self.assertTrue(all(len(names) == 13 and "recover" in names and "robot" not in names for names in offered))
 

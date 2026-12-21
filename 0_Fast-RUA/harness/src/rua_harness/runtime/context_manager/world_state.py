@@ -63,14 +63,14 @@ def _measurements(host, missing: set[int]) -> list[str]:
     if lines:
         lines.insert(0, "Current object IDs and estimates:")
     if stale:
-        lines.append(f"{stale} stale measurements. Refresh with measure_object or find_objects.")
+        lines.append(f"{stale} stale measurements omitted. Refresh only if a required object is missing.")
     return lines
 
 
 # Only these fixed strings and arm names enter the system message. Changing
 # numeric measurements belong in the latest observation to preserve prefix reuse.
 _TOOL_RULES = {
-    "empty": "Use find_objects for IDs or scan_scene if obscured. Prefer pick_and_place for transfers.",
+    "empty": "Prefer pick_and_place with arm=auto for transfers. Search only for missing objects.",
     "miss": "Use inspect_object and measure_object, then pick_and_place or pick_object.",
     "restricted": "Repeated grasp blocked. Use inspect_object, then pick_and_place or a different grasp.",
     "manual_load": "No saved offset. Use verify_grasp and observe_scene. Check the support before moving.",
@@ -176,6 +176,10 @@ class RobotContext:
         self.tool_prompt = ""
         self._events: deque[tuple[int, str, int]] = deque(maxlen=3)
         self._missing: set[int] = set()
+
+    @property
+    def missing_ids(self) -> frozenset[int]:
+        return frozenset(self._missing)
 
     def _remember(self, turn: int, outcome: str) -> None:
         count = 1

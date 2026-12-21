@@ -56,6 +56,24 @@ class SceneReviewTests(TestCase):
         self.assertEqual([c[0] for c in self.calls], ['find', 'measure', 'measure', 'look'])
         self.assertEqual(self.calls[0][1], ('head', 'part'))
 
+    def test_new_ids_and_verified_support_pause_only_redundant_tools(self):
+        self.things[1] = replace(self.things[1], id=7)
+        self.session.manipulation.last_release = dict(source=3, target=2, xy=(.1, .1), seq=2)
+        self.actions.feedback("pick_and_place", {}, None, 5, 0, False)
+        self.assertEqual(self.actions.progress.support_id, 7)
+        self.assertEqual(self.actions.progress.remaining_ids, (1,))
+        self.assertIn("arm=auto", self.actions.transfer_hint)
+        self.assertFalse(self.actions.guidance)
+        args = {"destination_id": 7}
+        _, error = self.actions.run("verify_placement", args)
+        self.assertIsNone(error)
+        self.actions.feedback("verify_placement", args, error, 6, 1, True)
+        names = {s["function"]["name"] for s in self.actions.tools([])}
+        self.assertTrue({"find_objects", "observe_scene", "pick_and_place", "recover"} <= names)
+        self.assertFalse({"scan_scene", "measure_object"} & names)
+        self.assertIn("NotExecuted", self.actions.run("measure_object", {"object_id": 7})[1])
+        self.assertEqual(self.actions.progress.support_id, 7)
+
     def test_pause_measuring_across_automatic_view_until_next_frame(self):
         # Direct measurement is ambiguous until a fresh search resolves it.
         self.actions.api.review.ambiguous.add(1)

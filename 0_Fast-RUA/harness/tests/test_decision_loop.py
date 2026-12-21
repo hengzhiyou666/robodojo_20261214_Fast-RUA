@@ -1,6 +1,38 @@
 import unittest
 
-from rua_harness.runtime.decision_loop import DecisionLoopDetector
+from rua_harness.runtime.decision_loop import DecisionLoopDetector, ObservationWindow
+
+
+class ObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.window = ObservationWindow()
+
+    def read(self, name, visible=(2, 4), **state):
+        defaults = dict(carrying=False, occluded=False, checked=False, error=None, released=False)
+        self.window.record(name, visible, **{**defaults, **state})
+        return self.window.paused
+
+    def test_alternating_views_have_a_bounded_pause(self):
+        for name in ("find_objects", "inspect_object", "scan_scene", "observe_scene"):
+            self.assertFalse(self.read(name))
+        paused = {"measure_object", "scan_scene"}
+        self.assertEqual(self.read("measure_object"), paused)
+        self.assertEqual(self.read("observe_scene"), paused)
+        self.assertFalse(self.read("find_objects"))
+
+    def test_repeated_inspection_and_new_evidence(self):
+        self.read("inspect_object")
+        self.read("observe_scene")
+        self.assertIn("inspect_object", self.read("inspect_object"))
+        self.assertFalse(self.read("find_objects", (2, 4, 5)))
+        self.assertFalse(self.read("measure_object", (2, 4, 5)))
+
+    def test_recovery_never_depends_on_a_transfer(self):
+        for state in (dict(occluded=True), dict(visible=(4,)), dict(carrying=True),
+                      dict(error="lost"), dict(released=True)):
+            with self.subTest(state=state):
+                self.assertTrue(self.read("verify_placement", checked=True))
+                self.assertFalse(self.read("observe_scene", **state))
 
 
 class DecisionLoopTests(unittest.TestCase):

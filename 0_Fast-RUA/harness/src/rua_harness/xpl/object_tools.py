@@ -33,11 +33,18 @@ _FIELDS = {
 }
 
 
+_AUTO_ARM = {"type": "string", "enum": ["auto", "left", "right"], "default": "auto",
+             "description": "Prefer auto to select a free arm using source and path geometry."}
+
+
 def _function(name, description, required=(), optional=()):
+    fields = {key: _FIELDS[key] for key in (*required, *optional)}
+    if "arm" in optional:
+        fields["arm"] = _AUTO_ARM
     return {"type": "function", "function": {
         "name": name, "description": description,
         "parameters": {"type": "object", "required": list(required),
-                       "properties": {k: _FIELDS[k] for k in (*required, *optional)},
+                       "properties": fields,
                        "additionalProperties": False}}}
 
 
@@ -49,13 +56,13 @@ _FUNCTIONS = [
               optional=("query",)),
     _function("pick_and_place", "Transfer a measured object onto a different support. Remeasures the "
               "support, plans an oblique grasp, lifts, places and retreats. Check the result.",
-              ("arm", "source_id", "destination_id"), ("grasp_mode",)),
+              ("source_id", "destination_id"), ("arm", "grasp_mode")),
     _function("inspect_object", "Use a free wrist for a close oblique view and measure again.",
-              ("arm", "object_id")),
+              ("object_id",), ("arm",)),
     _function("measure_object", "Measure position, size and top in metres. Repeated failed reads can trigger one oblique inspection.", ("object_id",)),
     _function("observe_scene", "Attach current head and wrist views without moving."),
     _function("pick_object", "Grasp and lift for inspection. Supply a support to preplan placement.",
-              ("arm", "source_id"), ("destination_id", "grasp_mode")),
+              ("source_id",), ("arm", "destination_id", "grasp_mode")),
     _function("verify_grasp", "Check gripper feedback and inspect views after lifting.", ("arm",)),
     _function("place_object", "Place an active grasp. Omit destination_id to reuse its measured goal.",
               ("arm",), ("destination_id",)),
@@ -118,8 +125,12 @@ def _number(value):
 
 class ObjectTools:
     def __init__(self, session, dispatch=None):
+        # The model server only reads schemas and has no vision dependencies.
+        from .arm_selector import ArmSelector
+
         self.session = session
         self.dispatch = dispatch or session.dispatch
+        self.selector = ArmSelector(session)
         self.review = SceneReview()
         self._ambiguous = self.review.ambiguous
 
@@ -223,7 +234,10 @@ class ObjectTools:
         if name == "measure_object":
             return _describe(self._object(object_id, refresh=True))
         if name == "inspect_object":
-            view = self._dispatch("side_view", arm, self._object(object_id))
+            source = self._object(object_id)
+            if arm in (None, "auto"):
+                arm = self.selector.select(source, inspect=True)
+            view = self._dispatch("side_view", arm, source)
             return dict(view=view, object=_describe(self._object(object_id, refresh=True)))
         if name == "verify_placement":
             self._dispatch("look", "all", tile=True)
@@ -233,7 +247,10 @@ class ObjectTools:
             destination = self._object(destination_id) if destination_id is not None else None
             if name == "place_object":
                 return self._dispatch("place", arm, destination)
-            return self._dispatch(name, arm, self._object(source_id), destination, grasp_mode=grasp_mode)
+            source = self._object(source_id)
+            if arm in (None, "auto"):
+                arm = self.selector.select(source, destination, grasp_mode=grasp_mode)
+            return self._dispatch(name, arm, source, destination, grasp_mode=grasp_mode)
         if name == "recover" and action == "release_here":
             if not confirm:
                 raise CallFailed("NotExecuted", "Inspect the support and set confirm=true for release_here.")

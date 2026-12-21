@@ -240,7 +240,8 @@ class Episode:
         if self.context is not None:
             from .managed_actions import ManagedActions
             dispatch = self.context.robot.track(dispatch, lambda: self.turns)
-            self.actions = ManagedActions(session, dispatch, self.robot_calls, self.rec.event)
+            self.actions = ManagedActions(session, dispatch, self.robot_calls, self.rec.event,
+                                          context=self.context)
             dispatch = self.actions.worker_dispatch
         self.kernel = Kernel(self.rec.workspace, dispatch, cpu_s=s.cell_cpu_s, idle_s=s.cell_idle_s,
                              total_s=s.cell_total_s, proxy=session.proxy, log=self.rec.event,
@@ -282,7 +283,9 @@ class Episode:
                 try:
                     self.tools = self.actions.tools(self.session.tools())
                     messages = self.context.for_prompt(self.conv, self.tools, recovery=self.actions.guidance,
-                                                       paused=self.actions.paused)
+                                                       transfer_hint=self.actions.transfer_hint,
+                                                       paused=self.actions.paused,
+                                                       remaining_turns=s.max_turns - self.turns)
                 except ContextOverflow as exc:
                     self.end = "context_limit"
                     self.errors.append(str(exc))

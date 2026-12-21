@@ -17,6 +17,55 @@ _GRIP = ("grip is a goto keyword. Use recover with arm and action=open for an em
 _STALLED = ("No progress. Check the load and current scene, then change viewpoint, "
             "arm or strategy. Use a listed tool with fresh measurements.")
 
+_READS = {"find_objects", "scan_scene", "inspect_object", "measure_object", "observe_scene", "verify_placement"}
+
+
+class ObservationWindow:
+    """Bound repeated sensing across camera changes without forcing a motion.
+
+    A fresh frame alone does not reset this window. Keep passive viewing,
+    search and recovery available even during a cooldown.
+    """
+
+    def __init__(self):
+        self.recent = deque(maxlen=5)
+        self.paused = set()
+        self._cooldown = 0
+        self._seen = set()
+
+    def record(self, name, visible, *, carrying, occluded, checked, error, released):
+        ids = set(visible)
+        if released or carrying or name in {"pick_and_place", "pick_object", "place_object", "recover"}:
+            self.recent.clear()
+            self._seen.clear()
+            self._cooldown = 0
+        new_info = bool(ids - self._seen)
+        if new_info:
+            self.recent.clear()
+            self._seen.update(ids)
+        if name in _READS:
+            self.recent.append(name)
+        if new_info or carrying or occluded or len(ids) < 2 or error:
+            self._cooldown = 0
+        if self._cooldown:
+            self._cooldown -= 1
+        if not self._cooldown:
+            self.paused.clear()
+        if carrying or occluded or len(ids) < 2 or error or self._cooldown:
+            return
+        if checked and name == "verify_placement":
+            # A successful verification has already remeasured the support.
+            self.paused.update(("measure_object", "scan_scene"))
+        elif len(self.recent) >= 3:
+            if len(self.recent) == self.recent.maxlen or any(
+                    self.recent.count(tool) >= 2 for tool in ("measure_object", "scan_scene", "inspect_object")):
+                self.paused.update(("measure_object", "scan_scene"))
+                if self.recent.count("inspect_object") >= 2:
+                    self.paused.add("inspect_object")
+        if self.paused:
+            self._cooldown = 2
+            self.recent.clear()
+
 
 class DecisionLoopDetector:
     """One detector per episode. Observe each attempted top-level tool call once.

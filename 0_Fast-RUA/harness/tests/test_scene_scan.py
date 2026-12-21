@@ -18,7 +18,7 @@ from rua_harness.xpl.grasp_state import Carry
 from rua_harness.xpl.manipulation import Manipulation
 from rua_harness.xpl.oblique import observe
 from rua_harness.xpl.rim_vision import Rim
-from rua_harness.xpl.scene_scan import clear_view
+from rua_harness.xpl.scene_scan import clear_after_release, clear_view
 
 
 def _reading(arm, joints, opening=1.):
@@ -110,6 +110,61 @@ class SurveyTests(TestCase):
             result = clear_view(self.tools)
             self.assertEqual(result["moved_arms"], [arm])
             self.assertEqual(result["fingers_in_view"], [])
+
+    def test_place_retracts_then_moves_only_released_arm_and_keeps_release_frame(self):
+        host = self.host
+        host.snap.images["left_wrist"] = host.snap.images["head"]
+        host.snap.pictures_behind = 1
+        above = (-.045, -.10, .95)
+        host.dispatch("goto", ("left", above), dict(pitch=70., yaw=-30., roll=90.))
+        host.driver.grip_goal["left"] = 0.
+        host.snap.arms["left"].gripper = .09
+        self.manipulation.carries["left"] = Carry(
+            (-.045, 0., .04), (0., -.10, .825), .95, .07, (70., -30., 90.), 1, 2)
+
+        def hold_until_open(command):
+            snap = self.advance(command)
+            if command["left_ee_joint_state"][0] < .05:
+                snap.arms["left"].gripper = .09
+            return snap
+
+        host.act = hold_until_open
+        result = self.manipulation.dispatch("place", ("left",), {})
+        self.assertEqual(result["status"], "released_unverified")
+        release = self.manipulation.last_release
+        self.assertEqual((release["source"], release["target"]), (1, 2))
+        np.testing.assert_allclose(release["xy"], (0., -.1), atol=.001)
+        self.assertLess(release["seq"], host.snap.seq)
+        self.assertFalse(self.manipulation.carries)
+        self.assertEqual([e["status"] for e in self.events if e["kind"] == "post_release_clearance"],
+                         ["moved"])
+        self.assertEqual([e["steps"] for e in self.events if e["kind"] == "wait"], [1])
+        self.assertEqual([e["goal"] for e in self.events if e["kind"] == "gripper"], [1.])
+        self.assertFalse(any(e["kind"] == "home" for e in self.events))
+        moves = [e for e in self.events if e["kind"] == "goto"]
+        np.testing.assert_allclose(moves[-2]["target"], above)
+        self.assertTrue(all(not any(cmd["right_arm_joint_state"]) for cmd in self.commands))
+        self.assertFalse(host.scene.views()["head"].fingers("left").any())
+
+    def test_post_release_clearance_fails_closed(self):
+        host = self.host
+        above = host.driver.grasp_pose("right")[:3, 3]
+        pre = above - (0., 0., .01)
+        host.driver.grip_goal["left"] = 0.
+        self.assertEqual(clear_after_release(host, "right", above, pre), "load_or_uncertain_hand")
+        host.driver.grip_goal["left"] = 1.
+        host.snap.arms["right"].gripper = .50
+        self.assertEqual(clear_after_release(host, "right", above, pre), "incomplete_open")
+        host.snap.arms["right"].gripper = 1.
+        self.assertEqual(clear_after_release(host, "right", above + (.05, 0., 0.), pre), "off_retreat_pose")
+        with patch.object(host.driver, "goto", side_effect=CallFailed("Blocked", "refused")):
+            self.assertEqual(clear_after_release(host, "right", above, pre), "Blocked")
+        self.assertEqual(clear_after_release(host, "right", above, above + (0., 0., .1)), "no_clear_path")
+        host.snap.step_limit = 1
+        self.assertEqual(clear_after_release(host, "right", above, pre), "no_clear_path")
+        host.snap.images.clear()
+        self.assertEqual(clear_after_release(host, "right", above, pre), "no_head_image")
+        self.assertFalse(self.commands)
 
     def test_direct_python_search_reuse_and_repeated_scan_guard(self):
         self.actions.worker_dispatch("find", ("head", "part"), {})

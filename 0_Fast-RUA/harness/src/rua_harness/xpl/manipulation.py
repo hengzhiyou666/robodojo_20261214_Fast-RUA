@@ -18,6 +18,7 @@ from .grasp_planner import GraspPlanner
 from .grasp_state import Carry, GraspStateManager
 from .oblique import observe
 from .rim_vision import initial
+from .scene_scan import clear_after_release
 from .support import measure_support
 
 
@@ -266,5 +267,10 @@ class Manipulation:
         self._open(arm, target)
         self._go(arm, above, carry.angles)
         self._look(arm, "after release, verify placement")
+        if target is not None and not self.carries:
+            pre = (*release[:2], release[2] + carry.retreat)
+            status = clear_after_release(self.host, arm, above, pre)
+            self.host.log(dict(kind="post_release_clearance", arm=arm, status=status,
+                               target=target, step=self.host.snap.step))
         return dict(arm=arm, status="released_unverified", source=carry.source, target=target,
                     support=goal, pad=release.tolist())

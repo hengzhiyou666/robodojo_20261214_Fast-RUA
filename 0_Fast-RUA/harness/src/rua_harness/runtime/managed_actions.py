@@ -8,7 +8,8 @@ from copy import deepcopy
 
 from ..kernel.host import CallFailed, Stop
 from ..xpl.object_tools import ObjectTools
-from .decision_loop import DecisionLoopDetector
+from .context_manager import TaskProgressManager
+from .decision_loop import DecisionLoopDetector, ObservationWindow
 from .tool_feedback import correction
 
 
@@ -18,11 +19,14 @@ _WORKER_ACTION = {"rim_pick": "pick_object", "place": "place_object", "side_view
 
 
 class ManagedActions:
-    def __init__(self, session, dispatch, counts, event):
+    def __init__(self, session, dispatch, counts, event, *, context=None):
         self.session = session
         self.counts = counts
         self.event = event
         self.loop = DecisionLoopDetector()
+        self.observations = ObservationWindow()
+        self.progress = context.progress if context is not None else TaskProgressManager()
+        self.robot = context.robot if context is not None else None
         self._dispatch = dispatch
         # The worker and function calls share query history and ambiguous IDs.
         self.api = getattr(session, "object_tools", None)
@@ -73,7 +77,7 @@ class ManagedActions:
 
     @property
     def paused(self):
-        blocked = self.loop.blocked
+        blocked = self.loop.blocked | self.observations.paused
         if self.loop.measure_paused:
             blocked.add("measure_object")
         return blocked
@@ -84,6 +88,8 @@ class ManagedActions:
         carries = self.session.manipulation.carries
         if carries:
             priority = {"verify_grasp", "place_object", "recover"}
+        elif self.transfer_ready:
+            priority = {"pick_and_place", "pick_object"}
         elif self.loop.measure_paused:
             priority = {"scan_scene", "pick_and_place", "inspect_object", "pick_object", "recover"}
         elif self.loop.restricted:
@@ -123,12 +129,31 @@ class ManagedActions:
             args = json.loads(raw)
         except ValueError:
             return name
-        matches = self.api.matching_names(args)
-        if (len(matches) != 1 or matches[0] not in {"find_objects", "measure_object"}
-                or matches[0] in self.paused):
+        # An object_id alone also fits auto-arm inspection. Placeholder tags
+        # may only resolve to the original passive read, never move a wrist.
+        matches = [n for n in self.api.matching_names(args) if n in {"find_objects", "measure_object"}]
+        if len(matches) != 1 or matches[0] in self.paused:
             return name
         self.event(dict(kind="tool_name_resolved", original=name, resolved=matches[0]))
         return matches[0]
+
+    @property
+    def occluded(self):
+        review = self.api.review
+        return bool(review.occlusion and review.frame == (self.session.host.snap.seq, self.session.step))
+
+    @property
+    def transfer_ready(self):
+        return (not self.session.manipulation.carries and len(self.progress.visible_ids) >= 2
+                and bool(self.progress.remaining_ids) and not self.occluded)
+
+    @property
+    def transfer_hint(self):
+        if self.transfer_ready and "pick_and_place" not in self.paused:
+            return ("For a requested transfer with identified objects, use <function=pick_and_place> "
+                    "with source_id, destination_id and arm=auto. It remeasures both. "
+                    "Use the latest visible IDs. Do not remeasure an already checked support.")
+        return ""
 
     @property
     def guidance(self):
@@ -137,7 +162,7 @@ class ManagedActions:
             scene_hint = ("Same-frame measurement is paused. If an arm blocks the scene, use scan_scene. "
                           "Otherwise use the refreshed IDs or inspect an uncertain target with an empty wrist.")
         elif self.loop.measure_paused:
-            scene_hint = "Measurement and scanning paused. Use find_objects or inspect_object."
+            scene_hint = "Measurement and scanning paused. Use the refreshed IDs or find_objects."
         return "\n".join(x for x in (self.protocol_hint, self.loop.hint, scene_hint) if x)
 
     def retry_message(self, text):
@@ -158,7 +183,7 @@ class ManagedActions:
             if name == "measure_object" and self.loop.measure_paused:
                 raise CallFailed("NotExecuted", "Measurement paused on this frame. Use the refreshed IDs "
                                  "or inspect_object to change viewpoint.")
-            if name in self.loop.blocked:
+            if name in self.paused:
                 raise CallFailed("NotExecuted", "Repeated decision paused. Inspect from a new view or change tool.")
             if error := self.argument_error(name, args):
                 return error, error
@@ -198,6 +223,7 @@ class ManagedActions:
                 progress = self.session.step != before
         self.loop.record(name, args, error, progress)
         refreshed = None
+        reason = None
         # Malformed calls are not failed sensor reads. They must never trigger
         # a wrist move, a search, or a release review.
         if name in self.paused:
@@ -207,7 +233,6 @@ class ManagedActions:
             review = self.api.review
             self.loop.record_measurement(name, args, error, host.snap.seq, len(host._things()))
             release = self.session.manipulation.last_release
-            reason = None
             if release is not None and release is not review.release:
                 review.new_release(release)
                 reason = "release"
@@ -231,6 +256,14 @@ class ManagedActions:
                     self.last_picture = seq
                 except (CallFailed, Stop) as exc:
                     self.event(dict(kind="recovery_view_unavailable", error=str(exc)))
+        if not self.session.over:
+            review = self.api.review
+            self.progress.update(name, args, error, self.session, review,
+                                 missing=self.robot.missing_ids if self.robot is not None else ())
+            self.observations.record(name, self.progress.visible_ids,
+                                     carrying=bool(self.session.manipulation.carries), occluded=self.occluded,
+                                     checked=self.progress.checked, error=error, released=reason == "release")
         self.event(dict(kind="decision", turn=turn, name=name, error=error, step=self.session.step,
-                        paused=sorted(self.paused), hint=self.guidance))
+                        paused=sorted(self.paused), observation_pause=sorted(self.observations.paused),
+                        hint=self.guidance))
         return refreshed

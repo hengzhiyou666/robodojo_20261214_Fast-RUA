@@ -44,7 +44,8 @@ class ManagedPromptTests(unittest.TestCase):
         self.assertEqual(len(calls), prompt.count("<tool_call>"))
         self.assertEqual(len(calls), prompt.count("</tool_call>"))
         self.assertEqual(len(calls), prompt.count("<function="))
-        names = set()
+        self.assertEqual(len(calls), len(prompt.split("\n### ")) - 1)
+        examples = {}
         for call in calls:
             with self.subTest(call=call):
                 fn = re.fullmatch(r"<function=(\w+)>\n(.*)</function>", call, re.S)
@@ -54,10 +55,30 @@ class ManagedPromptTests(unittest.TestCase):
                 self.assertEqual(fields.sub("", body), "")
                 pairs = fields.findall(body)
                 self.assertEqual(len(pairs), len(dict(pairs)))
-                self.assertIn(name, ObjectTools.matching_names(dict(pairs)))
-                names.add(name)
+                args = dict(pairs)
+                self.assertIn(name, ObjectTools.matching_names(args))
+                examples[name] = args
         self.assertTrue({"find_objects", "pick_and_place", "pick_object", "verify_grasp",
-                         "place_object", "recover"} <= names)
+                         "place_object", "recover"} <= examples.keys())
+        for name in ("pick_and_place", "pick_object"):
+            self.assertEqual(examples[name]["arm"], "auto")
+        self.assertEqual(examples["verify_grasp"]["arm"], examples["place_object"]["arm"])
+        self.assertEqual({examples[n]["arm"] for n in ("place_object", "recover")}, {"left", "right"})
+
+    def test_arm_choice_matches_managed_tool_signatures(self):
+        prompt = " ".join(card.system_prompt("managed").split())
+        self.assertIn("Prefer arm=auto", prompt)
+        self.assertIn("verify_grasp, place_object and recover always specify the actual", prompt)
+        for name, args in (("inspect_object", {"object_id": 1}),
+                           ("pick_object", {"source_id": 1}),
+                           ("pick_and_place", {"source_id": 1, "destination_id": 2}),
+                           ("verify_grasp", {}), ("place_object", {}), ("recover", {"action": "inspect"})):
+            with self.subTest(name=name):
+                auto = name in ("inspect_object", "pick_object", "pick_and_place")
+                self.assertEqual(name in ObjectTools.matching_names(args), auto)
+                self.assertEqual(name in ObjectTools.matching_names(dict(args, arm="auto")), auto)
+                for arm in ("left", "right"):
+                    self.assertIn(name, ObjectTools.matching_names(dict(args, arm=arm)))
 
     def test_distinct_python_and_object_interfaces(self):
         prompt = " ".join(card.system_prompt("managed").split())

@@ -149,7 +149,9 @@ class ManipulationTests(unittest.TestCase):
         with self.assertRaises(CallFailed):
             self.robot.release_here("left")
         self.assertIn("left", self.m.carries)
-        self.robot.release_here("left", confirm=True)
+        with patch("rua_harness.xpl.manipulation.clear_after_release") as clear:
+            self.robot.release_here("left", confirm=True)
+        clear.assert_not_called()
         self.assertNotIn("left", self.m.carries)
 
     def test_partial_release_guards_against_reuse_and_can_recover(self):
@@ -205,6 +207,28 @@ class ManipulationTests(unittest.TestCase):
         self.assertAlmostEqual(result["pad"][2], .865 + .83 - ROBODOJO.table_z + .0065)
         self.assertEqual([args[1] for op,args,_ in self.host.calls if op == "gripper"], ["close","open"])
         self.assertFalse(self.m.carries)
+
+    def test_no_clearance_on_interrupted_retreat_or_other_carry(self):
+        dest = Thing(9, "support", True, (.15, -.05, .79), .815, (.16, .16, .05), seq=1)
+        with (patch("rua_harness.xpl.manipulation.measure_support", return_value=self.goal),
+              patch("rua_harness.xpl.manipulation.clear_after_release") as clear):
+            self.robot.rim_pick("left", self.item, dest)
+            self.robot.rim_pick("right", self.item, dest)
+            self.robot.place("right")
+            self.assertIn("left", self.m.carries)
+            self.assertIsNone(self.m.carries["left"].goal)
+            dispatch = self.host.dispatch
+
+            def block_retreat(name, args, kwargs):
+                if name == "goto" and "left" not in self.m.carries:
+                    raise CallFailed("Blocked", "retreat blocked")
+                return dispatch(name, args, kwargs)
+
+            with patch.object(self.host, "dispatch", side_effect=block_retreat), self.assertRaises(CallFailed):
+                self.robot.place("left", dest)
+        clear.assert_not_called()
+        self.assertNotIn("left", self.m.carries)
+        self.assertEqual(self.m.last_release["target"], 9)
 
     def test_unconfirmed_contact_never_auto_places(self):
         self.host.hold = None

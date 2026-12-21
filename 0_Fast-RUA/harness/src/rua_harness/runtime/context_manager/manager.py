@@ -6,6 +6,7 @@ from collections import Counter
 from ..conversation import Conversation
 from .budget import TokenBudget
 from .history import omit_rejected_calls, project
+from .task_progress import TaskProgressManager
 from .world_state import RobotContext
 
 
@@ -61,22 +62,27 @@ class ContextManager:
             raise ValueError("keep_turns must be positive")
         self.keep_turns = keep_turns
         self.robot = RobotContext()
+        self.progress = TaskProgressManager()
         self.forgotten = 0
         self.dropped: set[int] = set()
         self.clipped_before = 0
         self.stats = {}
 
     def for_prompt(self, conversation: Conversation, tools=(), *, recovery="", paused=(),
-                   registered=None) -> list[dict]:
+                   registered=None, remaining_turns=None, transfer_hint="") -> list[dict]:
         if registered is None and tools:
             registered = {t["function"]["name"] for t in tools}.union(paused)
         view = project(conversation, self.forgotten, self.dropped)
         self.dropped.update(view.removed)
         first = view.turns[0] if view.turns else len(view.messages)
         total = self.forgotten + len(view.turns)
-        state = self.robot.render()
+        task_state = self.progress.render()
+        remaining = (f"Decision replies left, including this one: {remaining_turns}."
+                     if remaining_turns is not None else "")
+        state = "\n".join(t for t in (self.robot.render(), task_state, remaining) if t)
         system = view.messages[0]
-        instructions, guidance = _current_policy(system["content"], self.robot.tool_prompt, recovery, tools, paused)
+        priorities = "\n".join(t for t in (self.robot.tool_prompt, transfer_hint) if t)
+        instructions, guidance = _current_policy(system["content"], priorities, recovery, tools, paused)
         view.messages[0] = dict(system, content=instructions)
         limit = self.budget.input_limit
 
@@ -123,7 +129,8 @@ class ContextManager:
         self.stats = dict(input_limit=limit, before=before, estimated=self.budget.record_request(prompt, tools),
                           archived=self.forgotten, newly_archived=self.forgotten - previous,
                           clipped_before=self.clipped_before, image_ids=sent_ids,
-                          images_removed=view.removed, robot_state=state, tool_prompt=guidance)
+                          images_removed=view.removed, robot_state=state, tool_prompt=guidance,
+                          task_progress=task_state, replies_left=remaining_turns)
         return prompt
 
     def update_token_info(self, usage):

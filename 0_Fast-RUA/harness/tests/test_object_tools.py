@@ -1,6 +1,9 @@
 """Object-level function calls dispatch against public scene records, never detector indices."""
 from dataclasses import replace
 import json
+from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
@@ -10,6 +13,17 @@ import numpy as np
 from rua_harness.kernel.host import CallFailed, Stop
 from rua_harness.robot.results import Mask, Thing
 from rua_harness.xpl.object_tools import ObjectTools
+
+
+def test_model_server_can_read_tool_schemas_without_vision():
+    source = Path(__file__).resolve().parents[1] / "src"
+    subprocess.run([sys.executable, "-IB", "-c", """
+import sys
+sys.path.insert(0, sys.argv[1])
+sys.modules["cv2"] = None
+from rua_harness.xpl.object_tools import ObjectTools
+assert ObjectTools.schemas()
+""", str(source)], check=True)
 
 
 class ObjectToolTests(TestCase):
@@ -90,6 +104,28 @@ class ObjectToolTests(TestCase):
         self.assertEqual(self.calls[-1], ("place", ("left", None), {}))
         self.call("place_object", arm="left", destination_id=22)
         self.assertEqual(self.calls[-1], ("place", ("left", self.dst), {}))
+
+    def test_auto_arm_dispatch_uses_current_source_and_support(self):
+        self.tools.selector = Mock()
+        self.tools.selector.select.return_value = "right"
+        self.call("pick_and_place", source_id=17, destination_id=22, grasp_mode="pinch")
+        self.tools.selector.select.assert_called_once_with(self.src, self.dst, grasp_mode="pinch")
+        self.assertEqual(self.calls[-1], ("pick_and_place", ("right", self.src, self.dst), {"grasp_mode": "pinch"}))
+        self.call("pick_object", arm="auto", source_id=17)
+        self.tools.selector.select.assert_called_with(self.src, None, grasp_mode="auto")
+        self.call("inspect_object", arm="auto", object_id=17)
+        self.tools.selector.select.assert_called_with(self.src, inspect=True)
+        self.assertEqual(self.calls[-2], ("side_view", ("right", self.src), {}))
+
+    def test_auto_arm_cannot_guess_a_hand_for_release_or_verification(self):
+        for name, extra in (("recover", {"action": "open"}), ("verify_grasp", {}), ("place_object", {})):
+            with self.subTest(name=name), self.assertRaises(CallFailed):
+                self.call(name, arm="auto", **extra)
+        self.tools.selector = Mock()
+        self.tools.selector.select.side_effect = CallFailed("NotExecuted", "No suitable arm")
+        with self.assertRaisesRegex(CallFailed, "No suitable arm"):
+            self.call("pick_object", source_id=17)
+        self.assertFalse(self.calls)
 
     def test_stale_ids_refreshed_and_wrong_instance_rejected(self):
         self.snap.seq += 1
