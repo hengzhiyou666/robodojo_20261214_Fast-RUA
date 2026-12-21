@@ -149,11 +149,11 @@ class RobotHost:
 
     # -- motion ------------------------------------------------------------------------------------
     def _goto(self, arm, xyz=None, *, by=None, pitch=None, yaw=None, roll=None, grip=None, path="auto",
-              dry_run=False, contact=False, gentle=False):
+              dry_run=False, contact=False, gentle=False, check_hand_clearance=False):
         move = self.driver.goto(arm, None if xyz is None else point_of(xyz), by=by, pitch=_num(pitch, "pitch"),
                                 yaw=_num(yaw, "yaw"), roll=_num(roll, "roll"), grip=grip, path=path,
                                 dry_run=bool(dry_run), things=self._solids(), contact=bool(contact),
-                                gentle=bool(gentle))
+                                gentle=bool(gentle), check_hand_clearance=bool(check_hand_clearance))
         if not move.moved and not move.dry_run:
             # refused: the cell stops here (unless it catches NotExecuted), so that its next motions
             # do not run from the wrong place

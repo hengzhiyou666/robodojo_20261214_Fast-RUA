@@ -485,6 +485,8 @@ class Driver:
         self.offered = False
         self.actions = 0
         self.log = log or (lambda event: None)
+        # Optional policy constraint on the solved flange pose of an open, empty hand.
+        self.hover_guard: Callable[[np.ndarray, Sequence[Solid], int | None], str | None] | None = None
 
     def new_turn(self) -> None:
         """The model has seen this turn's results."""
@@ -538,7 +540,7 @@ class Driver:
     # -- goto ------------------------------------------------------------------------------------
     def goto(self, arm: str, xyz=None, *, by=None, pitch=None, yaw=None, roll=None, grip=None,
              path: str = "auto", dry_run: bool = False, things: Sequence[Solid] = (), contact: bool = False,
-             gentle: bool = False) -> Move:
+             gentle: bool = False, check_hand_clearance: bool = False) -> Move:
         """``things``: the measured Things, to say when the path goes into one (never a refusal).
         ``gentle=True`` moves at the end pace all the way (ik.SPEEDS["v1"]) instead of ``self.speed``.
 
@@ -630,6 +632,11 @@ class Driver:
             alternatives = self._alternatives(arm, point, want, q_now)
             return self._refused(arm, point, want, pose_now, [reason], alternatives, dry_run=dry_run)
         final_pose = chain.grasp_pose(sol.q)
+        if (self.hover_guard and things and not contact and opening_after >= .9
+                and self.holding(arm) is False):
+            reason = self.hover_guard(chain.flange(sol.q), things, self.now.step)
+            if reason:
+                return self._refused(arm, point, want, pose_now, [reason], dry_run=dry_run)
         if rank[0] == 1:
             notes.append(f"exact pose out of reach; going to the closest reachable pose "
                          f"({1000 * sol.pos_err:.0f} mm, {math.degrees(sol.rot_err):.0f}° off)"
@@ -679,6 +686,14 @@ class Driver:
             return self._refused(arm, point, want, pose_now, [why + hint], dry_run=dry_run)
         closing = goal_grip is not None and goal_grip <= 0.05 and not self.squeezing(arm)
         actions = ik.actions_for(plan, speed, empty=self.holding(arm) is False and not closing)
+        if check_hand_clearance:
+            # A measured joint state, new destination or empty-hand timing
+            # can change the trajectory relative to the offline plan.
+            from .grasp_geometry import path_clears_table
+
+            if not path_clears_table(chain, [q_now, *actions, sol.q]):
+                return self._refused(arm, point, want, pose_now,
+                                     ["Insufficient hand clearance above the table."], dry_run=dry_run)
         hit = self._path_hit(arm, [q_now, *actions], span, things, point)
         if hit:
             notes.append(f"on the way {hit_words(hit)} and may hit it - lift first, or come from above")

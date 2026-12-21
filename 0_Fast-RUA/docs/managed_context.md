@@ -1,0 +1,181 @@
+# RoboDojo 的单局上下文管理与通用抓取工具
+
+本模式面向本仓库的 RoboDojo 双臂 X5、RGB 观测和 Fast-RUA 4B Chat Completions。默认关闭。它借鉴 Codex 的历史快照、请求前预算、按轮整组裁剪和状态更新，不依赖 Codex 仓库、Rust 或远端摘要服务。
+
+## 启动和还原
+
+在仓库根目录运行。只加 `--check` 会检查模型、仿真和布局文件，不启动评测。
+
+```bash
+python3 scripts/run_pickup.py --managed-context --headless --check
+python3 scripts/run_pickup.py --managed-context --headless
+```
+
+单场和批量入口都支持 `--managed-context`。去掉开关回到原始基线。直接部署时，要在客户端和服务端同时设置 `RUA_HARNESS_MANAGED_CONTEXT=1`。入口会清理继承的 `RUA_HARNESS_*`，随后按命令行参数设置开关。新模式拒绝叠加原有任务笔记、脚本、评分表、仿真深度、Responses 或 Anthropic 消息格式。正式评测前应锁定同一套配置，不能按任务更改。
+
+## 一次模型请求
+
+```mermaid
+flowchart TD
+    O[官方详细指令、RGB、相机标定和本体状态] --> W[按白名单过滤观测]
+    W --> R[更新当局机器人的实测状态和反馈]
+    H[原始 Conversation 及附件] --> V[生成本次请求的消息副本]
+    R --> V
+    V --> P[检查调用和结果配对，滤去被拒的错误示例]
+    P --> Q{预计输入超出预算？}
+    Q -->|是| C[缩短旧工具输出，按完整轮归档]
+    C --> B{保护内容能否放入？}
+    B -->|否| S[记录 context_limit 并停止决策]
+    B -->|是| G[发送给 Fast-RUA]
+    Q -->|否| G
+    G --> T[本地模型在当轮可用工具中选择一个并生成参数]
+    T --> A{调用和参数通过检查？}
+    A -->|否| F[记录拒绝原因并提示如何更正]
+    F --> V
+    A -->|是| E[执行并记录结果]
+    E --> O
+```
+
+- [ContextManager](../harness/src/rua_harness/runtime/context_manager/manager.py) 每局新建。系统指令、当前官方任务说明和首帧固定。归档摘要只提供轮数与函数调用计数，近期执行反馈由 [RobotContext](../harness/src/rua_harness/runtime/context_manager/world_state.py) 独立记录。模型生成的文字不能作为物体已移动或任务已完成的证据。
+- [TokenBudget](../harness/src/rua_harness/runtime/context_manager/budget.py) 对文本、工具参数、视觉网格分别估计，按上一次实际输入用量修正。默认 32,768 减去 8,192 输出预留，输入软预算为 24,576。它是策略侧估算值，不能保证模型服务统计绝不越界。
+- [history.py](../harness/src/rua_harness/runtime/context_manager/history.py) 处理图片数量和字节限制，再按整轮处理消息。默认优先保留最近 3 轮，空间不足时至少保留最新完整轮次。孤立的工具结果或缺失回复会阻止错误请求。
+- 发给模型的副本会成对移除未注册工具、参数校验失败、整组拒绝的多工具请求和当前暂停且未执行的调用，合并同类提醒，省略无法解析的工具标签。有效操作的结果、实际执行失败、复查信息和附图仍按预算保留。归档计数排除未注册和当轮暂停的名称。同一回复的 XML 和结构化调用只给模型显示一次。清理不改写 `transcript.json`，Python 代码及输出见 `cells.jsonl`。写入消息前已有的超长工具文本限长和单轮图片上限仍然有效。
+- RobotContext 使用当前观察序号和动作计数判断测量是否过期。过期坐标不写入最新状态块，仍可能在原始历史中看到。近期异常和疑似空抓按轮次合并。主机记录为每局独立，不能将历史轨迹当作下一局的示范。
+
+## 模型直接调用的工具
+
+启用 `--managed-context` 后，[函数接口](../harness/src/rua_harness/xpl/object_tools.py) 提供 11 项观察和操作工具，另有 `python` 和 `finish`。每轮只调用当轮清单中的一个工具。下表中方括号内为可省略的参数。[系统提示词](../harness/prompts/managed/01_control.md) 给出完整调用示例，模型根据实测编号选择对象、手臂、次序和恢复方式。动作工具会拒绝过期且无法复测、身份不明或重复的源和目标。
+
+| 操作 | 用途 |
+|---|---|
+| `find_objects(text)` | 用名称定位目标并测量，返回物体编号和轮廓图 |
+| `scan_scene([query])` | 让可移动的空手避开主相机视野，重新搜索并附上带编号的头部图像 |
+| `measure_object(object_id)` | 使用当前位置复测 |
+| `inspect_object(arm, object_id)` | 移动空闲手腕斜拍，随后复测 |
+| `observe_scene()` | 附上当前可用视角 |
+| `pick_and_place(arm, source_id, destination_id[, grasp_mode])` | 复测支承物，规划抓取，搬运、补偿和撤离 |
+| `pick_object(arm, source_id[, destination_id][, grasp_mode])` | 仅抓取和抬升，支承编号可省略 |
+| `verify_grasp(arm)` | 查看夹持估计和当前图像 |
+| `place_object(arm[, destination_id])` | 按偏移放置，可省略编号复用预先测量的目标 |
+| `verify_placement(destination_id)` | 查看图像并复测目标，稳定性由模型判断 |
+| `recover(arm, action[, confirm])` | `inspect` 检查手臂，`open` 张开空爪，`home` 让空手归位，`release_here` 在原地松手前需检查下方支承并传 `confirm=true` |
+| `python(code[, motion])` | 运行一个代码单元，默认可观察、计算、预检路径和调用高层工具。无特殊动作时省略 `motion` |
+| `finish(status, summary)` | 仅在无法继续改善时结束，填写 `no_budget`、`stuck` 或 `keep_partial`，并说明进展及遗留问题 |
+
+搬运优先使用 `pick_and_place`。需在抬升后检查时，依次选择 `pick_object`、`verify_grasp`，确认持物后由同一只手执行 `place_object`。两种路径都要复查放置结果。`grasp_mode` 可省略，默认 `auto`。仅在确认有开口时对宽圆形物体选择 `auto` 或 `rim`。
+
+### 当轮工具清单和纠错
+
+本仓库单场和批量启动器在托管模式下启用[本地生成服务](../harness/services/managed_serve.py)。它按每次请求携带的工具清单，用[模型分词器](../harness/services/function_generation.py)构建合法工具标签的前缀树。生成开头只能选择当轮可用名称。无参数的工具会直接闭合，其他工具的参数由模型填写。工具暂停时，当轮系统提示移除对应调用示例，列出实际可选名称，恢复后再显示示例。每次生成至多 1,024 个 token，限制重复的 XML 闭合标签，完整调用结束后交还控制权。远程网关和普通基线不使用这套本地生成约束。
+
+本地和远程托管请求均由[执行层](../harness/src/rua_harness/runtime/managed_actions.py)复核。一次回复含多个工具会整组拒绝。未完整生成时请求重发。名称或参数有误时，[纠错提示](../harness/src/rua_harness/runtime/tool_feedback.py)依据当轮工具定义指出可用标签、缺失字段或允许的值。例如收到 `robot(action="open")` 时，提示选择 `recover` 并补齐 `arm`，由模型决定是否以及对哪只手执行。仅当通用标签 `function` 或 `functions` 的参数唯一匹配可用的 `find_objects` 或 `measure_object` 时才补全名称，并记录 `tool_name_resolved`。位置突变或同一帧指向多个目标的编号需经 `find_objects` 再次确认。
+
+[决策循环检测](../harness/src/rua_harness/runtime/decision_loop.py) 与双臂的抓空计数独立。重复无效操作或交替重复无进展时，系统会提示换策略，可暂停对应动作接口，仍保留观察和恢复。执行层同时检查暂停列表。异常中断观察时，系统会尽量补发当前画面，同一帧避免重复发送。恢复时上下文仅保留近期轮次、任务、初始图像和状态，原始记录不变。有效的新测量、检查或成功操作可以解除限制。
+
+### Python 直接运动的适用范围
+
+`robot.goto(..., dry_run=True)` 可预检路径。实际调用 `robot.goto` 或 `robot.gripper` 时，须在 `python` 工具中与 `code` 并列填写 `motion`。推或按用 `contact`，操作物体关节用 `articulation`，指定自由空间位置用 `free_space`。此声明仅对当前代码单元有效，由模型选择用途，仍受持物、抓空和路径检查约束。直接调用 `robot.home` 始终禁用。任务操作完成后，使用 `recover` 的 `action=home` 让移动过的空手归位。
+
+`robot.goto` 控制指垫中心与姿态，`grip` 是它的开度参数。独立开合使用 `robot.gripper(arm, opening)`。两种开度都只接受 0 至 1 或 `open`、`close`。抓取方式由高层工具的 `grasp_mode` 指定。
+
+## 主相机全局扫描
+
+托管模式的 Python 接口 `robot.scan_scene()` 和模型的 `scan_scene` 函数共享本局的搜索记录。明确传入 `robot.scan_scene("part")` 时只查这个名词，省略时复用最近四个不同的搜索词。没有记录时尝试通用词 `object`，可能漏掉物体，必要时换成具体名词再次搜索。模型自行选择何时扫描。只需要看图、无需运动时，使用 `observe_scene()` 或 Python 的 `robot.look()`。
+
+[扫描工具](../harness/src/rua_harness/xpl/scene_scan.py) 检查主相机中的手指投影。已定位到遮挡臂时只处理该臂，否则逐臂评估。它从 X5 开局关节角推算向外抬起的候选姿态，要求预测手指离开画面且手臂投影面积下降。每次移动前先检查张开状态、夹持记录、直线路径、桌面间隙、碰撞警告和步数余量。工具不会开合夹爪。无可用路径、正在持物或状态不明的手臂会留在原位。驱动完成稳定等待后，如有一帧相机延迟且步数允许，再保持一帧。
+
+扫描从头部 RGB 图像重新分割，使用可用视角测量。结果中的 `visible_ids` 和 `objects` 只列出本次搜索中有当前头部轮廓、编号明确且未被夹持的目标。检查 `moved_arms`、`skipped_arms` 和 `fingers_in_view` 可了解避让结果，手臂底座仍可能在画面内。单视角测量会提示高度不确定，可用 `inspect_object` 斜拍复核。即使搜索无结果，也会附上头图。重复无进展的扫描会触发暂停，仍可使用其他观察工具。运行记录见 `events.jsonl` 中的 `scan_scene`。
+
+## 物体编号与场景刷新
+
+[场景记忆](../harness/src/rua_harness/vision/scene.py) 用当前轮廓与三维投影的重叠程度、可用的 Lab 颜色和固定头部相机的历史轮廓匹配编号。搬运后按估计的新位置寻找物体。写回旧编号前，先核对水平位置，允许的偏差取 15 毫米与原物体水平长边一半中的较大值。如果跨相机匹配偏离过远，但头部轮廓仍吻合，可以结合旧高度做单视角定位，供下一次观察使用。位置仍不符时保留原记录，要求重新识别。
+
+确认松爪后，[场景复查](../harness/src/rua_harness/xpl/scene_review.py) 暂停使用原来的源和目标编号，用本局最近最多四个不同的搜索词从头部画面重新识别。只有当帧测得、编号明确且未被夹持的物体才进入可见列表。工具通过 `fresh_scene` 字段返回全部可见编号 `visible_ids`、估计释放位置附近的编号 `near_release` 和其他位置的编号 `elsewhere`。调用报错时，刷新结果附在错误信息的 `Fresh scene` 段中。释放位置由指垫位置和夹持偏移估算。物体与支承可能共用一个轮廓，位置接近不能证明放置成功或稳定。
+
+同一帧最近三次 `measure_object` 中，只要有两次失败或重复读取已测编号，就触发重新识别。交替查询无效编号也会计入。只有重新找到所请求的编号、双手均确认空闲且夹爪张开时，才可换一个方位斜拍该目标。开局及每次释放后各有一次自动斜拍机会。目标仍不可见时，系统不会转去观察其他物体。如果一个手臂的投影遮挡了该物体此前头部轮廓的一半以上，复查结果会附上 `occlusion`，列出目标编号和遮挡臂。空手可移动时优先建议 `scan_scene`，仍有遮挡可换词搜索或用空闲手腕斜拍。持物情况不明时先检查负载和画面。遮挡判断只对当前帧有效。
+
+刷新后暂停该帧的 `measure_object`，仍可搜索、主动观察或使用其他工具。观测序号变化后恢复测量。
+
+复查时可在 `events.jsonl` 中查看 `scene_refresh` 的触发原因、观测序号和三组编号。搜索或观察失败分别记录为 `refresh_search_failed`、`refresh_view_failed`，工具暂停情况见 `decision.paused`。
+
+## 腕部侧上方观察
+
+新模式下可以调用 `robot.side_view(arm, obj)` 单独观察。传入空闲手臂和当前测量对象或 Mask。工具移动后附上腕部与头部图像，返回镜头角度、水平偏移及两路视线夹角。随后用 `robot.measure(obj)` 更新原先的 Thing。普通测量的观察建议和 `robot.rim_pick` 共用这一策略。抓取工具会自行复测，无需提前调用一次侧拍。
+
+[斜视规划](../harness/src/rua_harness/xpl/oblique.py) 从目标上沿反推相机与夹爪位置。X5 在 roll 为 0° 时，夹爪 pitch 为 60° 会让腕部镜头竖直向下。规划优先让镜头偏离竖直方向 35°，按目标尺寸调节距离，并尝试左右不同方位。35° 不可达时依次尝试 45°、30°。观察角度和实际夹取倾角分别计算。镜头光轴与镜头到目标的连线都要偏离竖直方向 25° 至 50°，镜头的水平偏移至少为估测半径加 15 毫米。检查两路视线夹角与上沿在画面中的余量。没有可达侧位就停止，不退回正上方。移动后按该帧对应的相机位姿复核。
+
+单独调用 `goto` 时，对当前步骤已测量的对象另有一道保护。空手张开、镜头位于物体投影内且高出顶部至少 15 厘米、光轴和目标视线都接近竖直时，拒绝悬停并提示使用 `side_view`。此检查针对观察终点。低位接近、搬运、接触和未测量的物体不在此判断范围内。
+
+## 按夹持状态选择工具
+
+启用 `--managed-context` 后，4B 选择手臂、源物体、支承对象和操作顺序。对已确认有开口的圆形容器，建议直接调用 `robot.pick_and_place(arm, source, support, grasp_mode="rim")`。小型可对夹物体可以选 `"pinch"`。[抓取规划器](../harness/src/rua_harness/xpl/grasp_planner.py) 在 `"auto"` 下按测得的外形和夹爪开距选择初始策略，圆形采用较大直径估计，其余采用短边，仍需通过复测和运动检查。仅凭宽度无法确认开口。
+
+```mermaid
+flowchart TD
+    A[4B 选择源物体和支承对象] --> B[空手斜拍支承对象]
+    B --> C[头部和手腕双视角复测中心及顶部]
+    C --> D[复测源物体并检查抓取路径]
+    D --> E[记录实际夹持偏移并抬升]
+    E --> F[补偿偏移后放置并撤离]
+    F --> G[4B 观察结果并决定下一步]
+    G -->|继续叠放| A
+```
+
+每次抓取传入目标 Thing 或当前 Mask 时，[支承复测](../harness/src/rua_harness/xpl/support.py) 用 Visual Hull 估计当前可见轮廓的水平中心和顶部。继续叠放时要选中包含新顶层的目标。双视角不足、身份不明或误差过大时暂停。直接传 xyz 表示期望的物体底面中心，会跳过复测。分步操作时，`robot.place(arm)` 沿用本次抓取前的测量，持物后另传目标对象只使用当前视角，避免移动持物手腕去拍照。另一只手在同一区域放下物体后，已有目标高度失效，需要重新指定目标。
+
+[夹持状态管理器](../harness/src/rua_harness/xpl/grasp_state.py) 按手臂保存偏移和目标，ContextManager 每轮提供状态和操作提示。持物手的普通移动、回位和开合会被拦截，仍可观察或模拟检查路径。若释放未确认，先检查夹爪和下方支承，确定可就地松手后才能调用 `robot.release_here(arm, confirm=True)`。释放后仍需观察物体是否稳定。
+
+视角不一致时，重试会优先换一个斜拍方位。同一手臂对相同目标连续两次因同类原因失败，第三次相同请求会在运动前暂停。可重新侧拍、换手或重选目标。
+
+### 手动闭爪前检查及抓空后的限制
+
+[几何检查](../harness/src/rua_harness/xpl/grasp_validator.py) 在手动闭爪前检查最近一秒内的可靠双视角测量。宽圆形轮廓的近垂直中心抓点若连完全张开的手指都无法跨过外缘，执行层会拒绝闭爪。缺少可靠观测时，这道检查不能排除抓空。高层边沿抓取另按拟合口沿检查实际抓点和夹持深度。
+
+[动态工具管理器](../harness/src/rua_harness/xpl/dynamic_tools.py) 在本局内按手臂分别记录最近 16 组抓空位姿。每轮系统提示优先推荐适用的组合工具，仍保留手动推移、路径预检和异常恢复。手动夹持没有自动计算的偏移，需检查负载后手动操作。
+
+只有执行闭爪且反馈明确为空才记一次。两次相似抓空后，第三次相似闭爪会在执行前被拒绝，包括带闭爪的 `goto`。单独的接近移动仍可执行并消耗步数。比较位置时默认容差 8 毫米，有邻近物体测量时按短边的 10% 调整到 4 至 12 毫米。姿态容差 12°，允许对称夹指互换，闭合前的归一化开度容差为 0.12。
+
+可以换抓点、换角度、换手或改用高层工具。相同目标的新双视角测量在误差估计不超过 8 毫米且中心移动超过 16 毫米时清除关联记录。仅重复查看不会解锁。确认夹住后清空该手的旧抓空记录。这些阈值是工程初值，尚未通过任务成功率验证。
+
+## 抓深一些怎样实现
+
+模型可以对当前 RGB 观测中的直立开口容器调用 `robot.rim_pick(arm, source, destination)`。参数是手臂、源物体和可选的目标支承位置。目标可以是测量对象或者期望底面中心的世界坐标。模型观察抬升结果后再决定是否调用 `robot.place(arm, destination)`。两项工具都不负责选择对象、操作顺序或判定任务完成。
+
+[腕部复测](../harness/src/rua_harness/xpl/rim_vision.py) 在移动后重取头部和手腕两个斜视角。外壁和底部也会出现在轮廓中。[双视角拟合](../harness/src/rua_harness/xpl/rim_fit.py) 选用两张图上由上沿形成的可见轮廓，联合求解中心、半径和高度，再与两路实际轮廓核对。裁边严重、视角不一致、过期 Mask 将触发拒绝。适用前提是开口近似水平圆形、下部半径不超过口沿、源物体位于桌上且内部有足够的空隙。
+
+[运动规划](../harness/src/rua_harness/motion/rim.py) 按手指倾角、全开宽度与实际抓点几何计算深度。设 H 为容器上沿距桌面的高度，θ 为手指偏离竖直方向的角度。X5 张开后，最低指尖在抓点下方约 13 cos θ + 48.5 sin θ 毫米。下探量取以下两项的较小值。
+
+- H 减去指尖下伸量，再留 12 毫米覆盖底厚和测量误差。
+- 指根至抓点的轴向距离投影，再留 10 毫米让较宽的指根避开上沿。
+
+[几何检查](../harness/src/rua_harness/motion/grasp_geometry.py) 用指垫工作面最浅边缘低于上沿的距离估算有效深度。X5 指垫长 15 毫米。规划要求有效深度至少达到一块指垫长度，在几何允许时偏好接近两块指垫的深度。根据估测外撇角及其一半生成候选。若两者均无法满足净空和深度要求，继续尝试四分之一外撇角和竖直夹取。夹爪姿态变化时，夹持中心仍按估测的容器外壁位置计算。这个估计假设夹爪闭合在薄壁上，实际接触面积、摩擦和滑移需要另行验证。
+
+桌面高度使用当前机器人标定的 `rig.table_z`。检查 X5 法兰、腕部相机、手指开闭两端的几何包络及保守的指尖边界。夹爪最低点距桌面不足 2 毫米的姿态会被排除，即使相机未拍到该处桌面。12 毫米的指尖预留量用于规划下探深度，2 毫米是独立的硬性净空下限。还会复核逆运动学路径和发送前的关节采样点。采样无法证明连续轨迹完全无碰撞。
+
+[执行层](../harness/src/rua_harness/xpl/manipulation.py) 在闭合前复核实测夹爪姿态，闭合后重新读取夹爪位置并记录抓点到支承中心的偏移。夹持不明时暂停并附图。动作仍由原运动驱动逐步交给官方环境。独立夹爪净空检查应用于 `rim_pick` 和配套的 `place`，默认基线保持原有行为。
+
+## DA3 与 GraspGenX 背景评分
+
+在 `--managed-context` 下，启动脚本从 `runtime/graspgenx-root.txt` 读取本机外部安装根目录。该文件只含一行路径，不进入版本库。可以显式设置 `RUA_GRASPGENX_ROOT` 覆盖它，设为空字符串可关闭模型评分。单独部署时直接传入环境变量。
+
+- GraspGenX 需要 `1_models/GraspGenX/release/{gen,dis}`、`5_references/GraspGenX`、X5 夹爪描述和 `2_harness/rgb_agent/grasp/{generator,scene}.py`。详见[推理入口](../harness/src/rua_harness/vision/wrist_graspgen.py)。
+- DA3 默认复用该根目录，需要 `1_models/DA3-BASE/model.safetensors`、`5_references/Depth-Anything-3/src` 和 `.venv-da3`。可用 `RUA_DA3_ROOT` 和 `RUA_DA3_PYTHON` 分别指定安装目录及解释器。两个推理进程均在本机运行，需匹配 Python 3.11 和 CUDA 依赖。仓库不含这些外部权重和环境。
+
+`rim_pick` 复用刚才拟合上沿的手腕帧和目标掩码。[DA3](../harness/src/rua_harness/vision/wrist_depth.py) 从本帧 RGB 预测相对深度，[点云模块](../harness/src/rua_harness/vision/cloud.py) 用可见桌面和相机标定确定尺度。目标和背景均剔除机器人自身。背景保留其他可见物体，并排除整个目标轮廓。仅桌面像素参与尺度估算。未观测部分保持为空。
+
+[评分函数](../harness/src/rua_harness/vision/rim_score.py) 把目标和背景分别传给生成器。背景扫掠有占用或桌面净空不够的提议不能投票。其余提议按置信度、与可行接触点的距离、方向和有效深度加权。有效深度达到指垫长度时，模型提议的深度权重达到 1。规划器使用投票对可行接触点排序，最后执行的姿态可以与模型提议不同。背景扫掠针对模型提议，不能保证最后的整条运动路径避开所有物体。
+
+未配置时跳过模型。掩码失效、桌面不足、留出区域的高度误差中位数超过一块指垫长度、依赖缺失或超时时记录 `unavailable`，回到独立几何规划，不用空背景代替本次观测。几何检查始终生效。日志 `rim_graspgenx` 中的 `estimated_points` 和 `background_points` 是实际输入点数，`table_only_rejected` 是背景无占用但净空不够的数量。仅 `status=scored` 表示有匹配投票。最终规划的净空和有效深度见 `rim_plan`，闭爪前实测估算值见 `rim_contact`。
+
+## 复核与评测边界
+
+```bash
+cd 0_Fast-RUA/harness
+PYTHONPATH=src .venvs/robodojo-policy/bin/python -m pytest -q tests
+```
+
+在 `events.jsonl` 中查看 `context.available_tools` 可核对当轮实际发送的工具清单。同一事件还记录输入预算、发送的图片编号和归档轮次。实际 token 用量见 `reply.usage`。`object_tool` 记录结构化参数，`decision` 记录错误和被暂停的动作。rim_observation、rim_plan、rim_contact 和 place 分别记录观测、规划、接触估计和释放。闭爪间距与夹持中心低于上沿的距离是两个不同的量。结果以评测器 _result.json 为准。
+
+按 [RoboDojo Agent 赛道规则](https://robodojo-benchmark.com/leaderboard/agent-rule) 和 [评测协议](https://robodojo-benchmark.com/leaderboard/protocol?lang=zh)，只允许当前回合内的闭环调整。公开或本地布局产生的成绩、动作和失败记录都不能用于迭代修改策略或选择版本。当前模式仅接收官方 detailed_instruction，其他指令跨任务固定。模型侧无布局、任务编号、评分接口和内部步数上限。终局记录与决策输入隔离。提前结束决策时以普通保持动作交由环境自然结束。
+
+本地检查不能替代官方线上评测、隐藏布局验证和材料审核。基础模型、继承的运动控制及感知组件和可选外部生成器仍需单独核验训练与开发来源。公开提交前需提供完整的源码、模型与数据来源、冻结设置、开发和评测记录，按官方要求审核。

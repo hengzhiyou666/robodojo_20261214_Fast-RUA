@@ -99,9 +99,21 @@ def local_services(a, out, *, model_env=None, sam3_args=()):
                HEADLESS="1" if a.headless else "0", LIVESTREAM="0",
                MODEL_PORT=str(a.model_port), SAM3_PORT=str(a.sam3_port),
                TMPDIR=str(out / "tmp"), NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
+    server = ["-m", "transformers.cli.transformers"]
+    if getattr(a, "managed_context", False):
+        server = [str(H / "services/managed_serve.py")]
+        env["RUA_HARNESS_MANAGED_CONTEXT"] = "1"
+        env["RUA_HARNESS_LOCAL_TOOL_CONFIG"] = sp.check_output(
+            [str(V / "model-server/bin/python"), "-IB", str(H / "services/function_generation.py"),
+             str(MODEL)], text=True, timeout=30).strip()
+        # Use the batched runner's cache settings to leave room for optional pose scoring.
+        if not sam3_args:
+            sam3_args = ("--cache-images", "8", "--slack-mb", "64")
+        if model_env is None:
+            model_env = {"PYTORCH_ALLOC_CONF": "garbage_collection_threshold:0.35,expandable_segments:True"}
     (out / "tmp").mkdir()
     services = [
-        ("model-server", a.model_port, ["-m", "transformers.cli.transformers", "serve",
+        ("model-server", a.model_port, [*server, "serve",
          str(MODEL), "--host", "127.0.0.1", "--port", str(a.model_port), "--device", "cuda:0",
          "--dtype", "bfloat16", "--attn-implementation", "sdpa", "--reasoning", "off"]),
         ("sam3", a.sam3_port, [str(H / "services/sam3_server.py"), "--port", str(a.sam3_port),
@@ -151,6 +163,9 @@ def main(a):
         section("启动 Isaac Sim")
         mode = "无窗口模式" if a.headless else "窗口模式"
         print(f"[仿真] {mode}，正在加载场景和相机…", flush=True)
+        if getattr(a, "record_trajectory", False):
+            env["RUA_HARNESS_TRAJECTORY_PATH"] = str(out / "trajectory.h5")
+            print("[录像] 保存逐步相机观测至", env["RUA_HARNESS_TRAJECTORY_PATH"], flush=True)
         progress = Progress(out / "results")
         episode = sp.Popen(["bash", str(H / "scripts/run_one.sh"), a.task, str(a.seed), str(a.layout),
                             str(a.gpu), "1", name], cwd=FAST, env=env, start_new_session=True)
@@ -182,10 +197,14 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--check", action="store_true", help="Check local paths and ports, then exit")
     ap.add_argument("--services-only", action="store_true", help="Load both models, probe health and exit")
+    ap.add_argument("--record-trajectory", action="store_true",
+                    help="Save synchronized camera frames and actions to trajectory.h5")
     ap.add_argument("--headless", action="store_true", help="无窗口运行 Isaac Sim（默认打开仿真窗口）")
     ap.add_argument("--task", default="general_pickup")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--layout", type=int, default=10)
+    ap.add_argument("--managed-context", action="store_true",
+                       help="Enable the shared RGB agent prompt, context manager and geometry tools")
     ap.add_argument("--gpu", type=int, default=0)
     ap.add_argument("--model-port", type=int, default=18080)
     ap.add_argument("--sam3-port", type=int, default=18300)

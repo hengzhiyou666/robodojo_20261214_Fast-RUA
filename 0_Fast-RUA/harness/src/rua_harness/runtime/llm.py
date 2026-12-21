@@ -86,6 +86,7 @@ class Gateway:
                  stream: bool = True, log: Callable[[dict], None] | None = None, ca_file: str | None = None,
                  proxy: str | None = None):
         self.url = base_url.rstrip("/") + "/chat/completions"
+        self.local_tool_config = None
         self.model = model
         self.reasoning_effort = reasoning_effort
         self.max_tokens = max_tokens
@@ -103,6 +104,20 @@ class Gateway:
     def close(self) -> None:
         self._http.close()
 
+    def _calls(self, message, tools):
+        calls = list(message.get("tool_calls") or [])
+        if self.local_tool_config and calls:
+            # Transformers serializes an XML function without any parameter
+            # tags as the JSON string "null". Accept it only for schemas that
+            # allow an empty object. Preserve the transport reply for auditing.
+            optional = {t["function"]["name"] for t in tools
+                        if not t["function"]["parameters"].get("required")}
+            for i, call in enumerate(calls):
+                fn = call.get("function") or {}
+                if fn.get("name") in optional and fn.get("arguments") == "null":
+                    calls[i] = dict(call, function=dict(fn, arguments="{}"))
+        return calls
+
     def settings(self) -> dict[str, Any]:
         """What every request carries besides the conversation (for the record)."""
         return {"model": self.model, "reasoning_effort": self.reasoning_effort, "max_tokens": self.max_tokens,
@@ -112,6 +127,18 @@ class Gateway:
         body: dict[str, Any] = {"model": self.model, "messages": messages}
         if tools:
             body.update(tools=tools, tool_choice="auto")
+            if self.local_tool_config:
+                # Free-form XML can still name a hidden tool. Block its tag on
+                # this request only. Keep the dispatcher guard for other spellings.
+                config = json.loads(self.local_tool_config)
+                prefixes = config.pop("_tool_prefixes", {})
+                if prefixes:
+                    active = {tool["function"]["name"] for tool in tools}
+                    banned = config.setdefault("bad_words_ids", [])
+                    for name, prefix in prefixes.items():
+                        if name not in active and prefix not in banned:
+                            banned.append(prefix)
+                body["generation_config"] = json.dumps(config)
         if self.max_tokens:
             body["max_tokens"] = self.max_tokens
         if self.reasoning_effort:
@@ -156,7 +183,7 @@ class Gateway:
                 self.log(event)
                 content = message.get("content")
                 return Reply(text=content if isinstance(content, str) else "",
-                             calls=list(message.get("tool_calls") or []),
+                             calls=self._calls(message, tools),
                              finish_reason=data["choices"][0].get("finish_reason"), usage=usage,
                              reasoning=message.get("reasoning_content") or message.get("reasoning"),
                              attempts=attempts, seconds=time.monotonic() - t_first, raw_message=message)

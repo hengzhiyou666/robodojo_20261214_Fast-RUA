@@ -80,7 +80,8 @@ def skill(task: str | None) -> str | None:
     return path.read_text(encoding="utf-8").strip() if path.exists() else None
 
 
-def task_card(first: Snapshot, *, with_ladder: bool, with_skill: bool) -> tuple[str, dict]:
+def task_card(first: Snapshot, *, with_ladder: bool, with_skill: bool,
+              managed: bool = False) -> tuple[str, dict]:
     """The card's text and what went into it (for the record)."""
     task = first.info.get("task_name")
     lines = ["# Task card", "",
@@ -90,7 +91,11 @@ def task_card(first: Snapshot, *, with_ladder: bool, with_skill: bool) -> tuple[
     if first.step_limit is not None:
         lines.append(f"Step budget: {first.step_limit} steps for the whole episode "
                      f"(used so far: {first.step or 0}).")
-    lines.append("Start pose of each arm (the evaluator's \"origin\"; robot.home() returns to it):")
+    if managed:
+        lines.append('Start poses ("origin"). Finish the requested operations before returning to origin. '
+                     'Use recover with arm and action=home for each moved, empty arm.')
+    else:
+        lines.append("Start pose of each arm (the evaluator's \"origin\"; robot.home() returns to it):")
     for arm in ARMS:
         reading = first.arms[arm]
         pose = slide(reading.flange, GRASP_REACH)

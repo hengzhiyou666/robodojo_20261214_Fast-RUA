@@ -1,6 +1,6 @@
 """One episode, from the first observation to the verdict.
 
-The model works through two tools: ``python`` runs a cell in the sandboxed worker (the cell's
+Managed RGB sessions add object-level actions. The baseline has two tools: ``python`` runs a cell in the sandboxed worker (the cell's
 ``robot.*`` calls come back here and are answered by the session, which drives the robot) and
 ``finish`` stops the episode.  After every reply its cells run in order; the pictures they asked
 for with ``robot.look`` follow in one ``user`` message.  The loop ends when the benchmark ends the
@@ -88,6 +88,10 @@ class Settings:
     images_low: int = 60
     images_bytes_max: int = 10_000_000
     jpeg_quality: int = 90
+    # The managed RGB path is deliberately opt-in. The baseline remains reproducible.
+    managed_context: bool = False
+    context_window: int = 32768
+    context_keep_turns: int = 3
     cell_cpu_s: float = 120.0
     cell_idle_s: float = 150.0
     cell_total_s: float = 1800.0
@@ -125,6 +129,8 @@ class Settings:
             if kind is bool and isinstance(value, str):
                 value = value.strip().lower() in ("1", "true", "yes", "on")
             setattr(out, f.name, kind(value))
+        from ..xpl.policy_input import managed_context_enabled
+        out.managed_context = managed_context_enabled(cfg)
         return out
 
     def api_key(self) -> str:
@@ -159,6 +165,8 @@ class Episode:
         self.deadline = self.t0 + session.deadline_budgets * settings.budget_s
         self.tools: list[dict] = []
         self.conv: Conversation | None = None
+        self.context = None
+        self.actions = None
         self.gateway: Gateway | None = None
         self.kernel: Kernel | None = None
         self.turn_pictures: list = []
@@ -185,7 +193,16 @@ class Episode:
 
     def _setup(self) -> None:
         session, s = self.session, self.s
+        if s.managed_context:
+            from .context_manager import ContextManager
+            if (session.bench != "robodojo" or s.api != "openai" or s.responses or s.script
+                    or s.depth or s.skills or s.ladder or s.history_reasoning):
+                raise ValueError("Managed mode requires RGB RoboDojo chat completions without scripts, "
+                                 "task notes, reasoning history or ladders")
+            self.context = ContextManager(s.context_window, s.max_tokens, s.context_keep_turns)
         session.open(s, self.rec, self._attach)
+        if self.context is not None:
+            self.context.robot.observe(0, session)
         self.t_agent = time.monotonic()
         self.open_s = round(self.t_agent - self.t0, 1)
         self.deadline = self.t_agent + session.deadline_budgets * s.budget_s
@@ -212,7 +229,20 @@ class Episode:
                                    log=self.rec.event, ca_file=s.ca_file or None, proxy=s.api_proxy or None)
         else:
             raise ValueError(f"unknown api {s.api!r}: use openai or anthropic")
-        self.kernel = Kernel(self.rec.workspace, session.dispatch, cpu_s=s.cell_cpu_s, idle_s=s.cell_idle_s,
+        if self.context and s.api_base.startswith("http://127.0.0.1:"):
+            # Only our local Transformers launcher supplies a model-matched XML grammar.
+            self.gateway.local_tool_config = os.getenv("RUA_HARNESS_LOCAL_TOOL_CONFIG")
+            if self.gateway.local_tool_config:
+                self.gateway.max_tokens = min(s.max_tokens, 1024)
+                self.rec.event({"kind": "local_tool_config", "max_tokens": self.gateway.max_tokens,
+                                "config": json.loads(self.gateway.local_tool_config)})
+        dispatch = session.dispatch
+        if self.context is not None:
+            from .managed_actions import ManagedActions
+            dispatch = self.context.robot.track(dispatch, lambda: self.turns)
+            self.actions = ManagedActions(session, dispatch, self.robot_calls, self.rec.event)
+            dispatch = self.actions.worker_dispatch
+        self.kernel = Kernel(self.rec.workspace, dispatch, cpu_s=s.cell_cpu_s, idle_s=s.cell_idle_s,
                              total_s=s.cell_total_s, proxy=session.proxy, log=self.rec.event,
                              timing=session.timing)
         self.kernel.start()
@@ -241,13 +271,28 @@ class Episode:
             if self._agent_seconds() >= s.budget_s or time.monotonic() >= self.deadline:
                 self.end = "time_limit"
                 return
-            dropped = self.conv.trim()
-            if dropped:
-                self.rec.event({"kind": "pictures_dropped", "numbers": dropped, "total": self.conv.dropped,
-                                "thinking_cleared": self.conv.thinking_cleared})
+            if self.context is None:
+                dropped = self.conv.trim()
+                if dropped:
+                    self.rec.event({"kind": "pictures_dropped", "numbers": dropped, "total": self.conv.dropped,
+                                    "thinking_cleared": self.conv.thinking_cleared})
+                messages = self.conv.wire()
+            else:
+                from .context_manager import ContextOverflow
+                try:
+                    self.tools = self.actions.tools(self.session.tools())
+                    messages = self.context.for_prompt(self.conv, self.tools, recovery=self.actions.guidance,
+                                                       paused=self.actions.paused)
+                except ContextOverflow as exc:
+                    self.end = "context_limit"
+                    self.errors.append(str(exc))
+                    return
+                self.rec.event({"kind": "context", "turn": self.turns + 1,
+                                "available_tools": [t["function"]["name"] for t in self.tools],
+                                **self.context.stats})
             self.rec.event({"kind": "turn_start", "turn": self.turns + 1})
             try:
-                reply = self.gateway.ask(self.conv.wire(), self.tools, deadline=self.deadline,
+                reply = self.gateway.ask(messages, self.tools, deadline=self.deadline,
                                          stop=lambda: self.session.over)
             except GatewayError as exc:
                 self.end = {"time": "time_limit", "stopped": "episode_over"}.get(exc.kind, "gateway_error")
@@ -255,9 +300,15 @@ class Episode:
                     self.errors.append(str(exc))
                 return
             self.turns += 1
+            if self.context is not None:
+                self.context.update_token_info(reply.usage)
             for k in self.tokens:
                 self.tokens[k] += reply.usage.get(k, 0)
             calls = [self._normalise(c, i) for i, c in enumerate(reply.calls)]
+            if self.actions and len(calls) > 1 and len({c["id"] for c in calls}) != len(calls):
+                # A rejected batch must still have one unique response ID per call.
+                for index, call in enumerate(calls):
+                    call["id"] = f"call_{self.turns}_{index}"
             self.conv.assistant(reply.text, calls, reply.raw_message.get("_blocks"),
                                 reply.reasoning if self.s.history_reasoning and self.s.api == "openai" else None)
             self.rec.event({"kind": "reply", "turn": self.turns, "text": reply.text,
@@ -269,10 +320,16 @@ class Episode:
                     self.end = "no_tool_call"
                     return
                 nudges -= 1
-                self.conv.user(self.session.nudge_text())
+                self.conv.user(self.actions.retry_message(reply.text) if self.actions else self.session.nudge_text())
                 self.rec.event({"kind": "nudge", "left": nudges})
                 continue
             self.turn_pictures = []
+            if self.actions and len(calls) != 1:
+                message = "Invalid call: Send exactly one listed tool per turn. No action taken."
+                for call in calls:
+                    self.conv.tool(call["id"], message)
+                self.actions.feedback("multiple_calls", {}, message, self.turns, self.session.step, False)
+                continue
             for call in calls:
                 if private_terminal_feedback and call["function"]["name"] != "python":
                     self.conv.tool(call["id"], self.session.nudge_text())
@@ -286,7 +343,7 @@ class Episode:
             if self.turn_pictures:
                 pics = self.turn_pictures[-PICTURES_PER_TURN:]
                 skipped = len(self.turn_pictures) - len(pics)
-                intro = "Pictures from robot.look() in this turn" + (
+                intro = ("Current robot views" if self.actions else "Pictures from robot.look() in this turn") + (
                     f" (the first {skipped} were left out: at most {PICTURES_PER_TURN} per turn)" if skipped else "")
                 self.conv.user(intro + ":", pics)
             self.session.pictures_shown()
@@ -296,10 +353,19 @@ class Episode:
 
     def _normalise(self, call: dict[str, Any], index: int) -> dict[str, Any]:
         function = call.get("function") or {}
+        name = str(function.get("name") or "")
+        raw = function.get("arguments")
+        # Do not turn a malformed [] or false into a parameterless action.
+        if isinstance(raw, str):
+            arguments = raw
+        elif self.actions and raw is not None:
+            arguments = json.dumps(raw)
+        else:
+            arguments = json.dumps(raw or {})
+        if self.actions:
+            name = self.actions.resolve_name(name, arguments)
         return {"id": call.get("id") or f"call_{self.turns}_{index}", "type": "function",
-                "function": {"name": str(function.get("name") or ""),
-                             "arguments": function.get("arguments") if isinstance(function.get("arguments"), str)
-                             else json.dumps(function.get("arguments") or {})}}
+                "function": {"name": name, "arguments": arguments}}
 
     def _answer(self, call: dict[str, Any]) -> str:
         before = self.session.timing()
@@ -327,7 +393,18 @@ class Episode:
             if not isinstance(args, dict):
                 raise ValueError("the arguments are not a JSON object")
         except ValueError as exc:
-            return f"Could not read the arguments of {name}: {exc}. Send them as a JSON object."
+            message = f"Could not read the arguments of {name}: {exc}. Send them as a JSON object."
+            if self.actions:
+                message = "Invalid arguments: Send the parameters as a JSON object."
+                self.actions.feedback(name, {}, message, self.turns, self.session.step, bool(self.turn_pictures))
+            return message
+        if self.actions:
+            if name in ("finish", "python") and name not in self.actions.paused:
+                if error := self.actions.argument_error(name, args):
+                    self.actions.feedback(name, args, error, self.turns, self.session.step, bool(self.turn_pictures))
+                    return error
+            if name != "finish":
+                return self._managed_call(name, args)
         if name == "python":
             code = args.get("code")
             if not isinstance(code, str) or not code.strip():
@@ -340,6 +417,27 @@ class Episode:
             return self.session.finished_text()
         return f"There is no tool named {name!r}; use python or finish."
 
+    def _managed_call(self, name, args):
+        before = self.session.step
+        images = len(self.turn_pictures)
+        if name == "python" and name not in self.actions.paused:
+            with self.actions.python_scope(args.get("motion")):
+                return self._cell(args["code"])
+        else:
+            self.rec.event(dict(kind="object_tool", name=name, turn=self.turns, arguments=args))
+            answer, error = self.actions.run(name, args)
+        refresh = self.actions.feedback(name, args, error, self.turns, before, len(self.turn_pictures) > images)
+        if refresh is not None:
+            if error:
+                answer += "\nFresh scene: " + json.dumps(refresh)
+            else:
+                answer = json.dumps({**json.loads(answer), "fresh_scene": refresh})
+        if not self.session.over:
+            self.context.robot.observe(self.turns, self.session)
+            if before != self.session.step:
+                self.rec.frames(f"action{self.turns:03d}_{images}", self.session.frames())
+        return _clip(answer)
+
     # -- cells -----------------------------------------------------------------------------------
     def _cell(self, code: str) -> str:
         self.cells += 1
@@ -347,7 +445,13 @@ class Episode:
         session = self.session
         before = session.step
         self.rec.event({"kind": "cell_start", "cell": number, "turn": self.turns, "code": code})
+        images = len(self.turn_pictures)
         result = self.kernel.run(code)
+        if self.context is not None:
+            if not result.stopped and not session.over:
+                self.actions.feedback("python", {"code": code}, result.error, self.turns, before,
+                                      len(self.turn_pictures) > images)
+            self.context.robot.observe(self.turns, session, result)
         for c in result.calls:
             self.robot_calls[c["name"]] = self.robot_calls.get(c["name"], 0) + 1
         text = result.output
@@ -361,7 +465,10 @@ class Episode:
                         "limit": session.step_limit, "stopped": result.stopped,
                         "seconds": round(result.elapsed, 2), "error": result.error})
         moved = after is not None and before is not None and after != before
-        status = [f"step {after} of {session.step_limit}" if after is not None else "",
+        step = f"step {after}" if after is not None else ""
+        if step and session.step_limit is not None:
+            step += f" of {session.step_limit}"
+        status = [step,
                   f"reply {self.turns} of {self.s.max_turns}"]
         if result.restarted:
             status.append("the Python session was restarted")
@@ -390,7 +497,7 @@ class Episode:
     def _wrap_up(self) -> None:
         verdict = None
         try:
-            verdict = self.session.conclude(60.0)
+            verdict = self.session.conclude(900.0 if self.s.managed_context else 60.0)
         except Exception as exc:  # noqa: BLE001
             self.errors.append(f"verdict: {exc}")
         for closer in (self.kernel, self.gateway, self.session):
@@ -415,7 +522,8 @@ class Episode:
             "turns": self.turns, "cells": self.cells, "robot_calls": self.robot_calls,
             "tokens": self.tokens,
             "pictures": {"shown": len(self.conv.pictures) if self.conv else 0,
-                         "dropped": self.conv.dropped if self.conv else 0},
+                         "dropped": len(self.context.dropped) if self.context else
+                                    (self.conv.dropped if self.conv else 0)},
             "seconds": round(time.monotonic() - self.t0, 1), "open_s": self.open_s,
             "gateway_lost_s": round(self._lost_seconds(), 1),
             "settings": self._settings_record(), "card": self.used,

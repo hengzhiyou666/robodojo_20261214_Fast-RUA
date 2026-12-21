@@ -1,0 +1,236 @@
+"""Route model-selected public RGB actions, preserving the baseline worker path."""
+from __future__ import annotations
+
+import json
+import re
+from contextlib import contextmanager
+from copy import deepcopy
+
+from ..kernel.host import CallFailed, Stop
+from ..xpl.object_tools import ObjectTools
+from .decision_loop import DecisionLoopDetector
+from .tool_feedback import correction
+
+
+_MOTIONS = ("contact", "articulation", "free_space")
+_WORKER_ACTION = {"rim_pick": "pick_object", "place": "place_object", "side_view": "inspect_object",
+                  "measure": "measure_object"}
+
+
+class ManagedActions:
+    def __init__(self, session, dispatch, counts, event):
+        self.session = session
+        self.counts = counts
+        self.event = event
+        self.loop = DecisionLoopDetector()
+        self._dispatch = dispatch
+        # The worker and function calls share query history and ambiguous IDs.
+        self.api = getattr(session, "object_tools", None)
+        if isinstance(self.api, ObjectTools):
+            self.api.dispatch = self._counted
+        else:
+            self.api = ObjectTools(session, self._counted)
+        self.session.scene_review = self.api.review
+        self.functions = self.api.schemas()
+        self.active_tools = self.functions
+        self.motion = None
+        self.protocol_hint = ""
+        self.last_picture = None
+        self.last_measurement = None
+
+    def _counted(self, name, args, kwargs):
+        self.counts[name] = self.counts.get(name, 0) + 1
+        return self._dispatch(name, args, kwargs)
+
+    @contextmanager
+    def python_scope(self, motion=None):
+        """Only this cell may use the requested special motion primitives."""
+        if motion is not None and motion not in _MOTIONS:
+            raise ValueError("Invalid special motion.")
+        self.motion = motion
+        try:
+            yield
+        finally:
+            self.motion = None
+
+    def worker_dispatch(self, name, args, kwargs):
+        """Check actual worker requests, including aliases and saved Python functions."""
+        if _WORKER_ACTION.get(name, name) in self.paused:
+            raise CallFailed("NotExecuted", "Repeated decision paused. Use a different view or search.")
+        if name == "home":
+            raise CallFailed("NotExecuted", "Use recover with arm and action=home for an empty arm after the task.")
+        if self.motion is None and (name == "gripper" or name == "goto" and kwargs.get("dry_run") is not True):
+            raise CallFailed("NotExecuted", f"{name} was refused. Use pick_and_place or pick_object with "
+                             "grasp_mode, place_object when holding, or recover to open an empty hand. "
+                             "Only special motions take a motion parameter alongside code.")
+        result = self._dispatch(name, args, kwargs)
+        if name in ("find", "measure"):
+            index, field = (1, "text") if name == "find" else (0, "target")
+            query = args[index] if len(args) > index else kwargs.get(field)
+            if isinstance(query, str) and query.strip():
+                self.api.review.searched(query.strip())
+        return result
+
+    @property
+    def paused(self):
+        blocked = self.loop.blocked
+        if self.loop.measure_paused:
+            blocked.add("measure_object")
+        return blocked
+
+    def tools(self, base):
+        # Host checks the same block list even if a model ignores the advertised tools.
+        actions = self.functions
+        carries = self.session.manipulation.carries
+        if carries:
+            priority = {"verify_grasp", "place_object", "recover"}
+        elif self.loop.measure_paused:
+            priority = {"scan_scene", "pick_and_place", "inspect_object", "pick_object", "recover"}
+        elif self.loop.restricted:
+            priority = {"scan_scene", "inspect_object", "measure_object", "find_objects", "observe_scene"}
+        elif self.session.host._things():
+            priority = {"pick_and_place", "inspect_object", "pick_object"}
+        else:
+            priority = {"find_objects", "scan_scene", "observe_scene"}
+        actions = sorted(actions, key=lambda f: f["function"]["name"] not in priority)
+        paused = self.paused
+        extra = deepcopy(base)
+        for item in extra:
+            function = item["function"]
+            function["parameters"]["additionalProperties"] = False
+            if function["name"] == "python":
+                function["description"] = ("Persistent Python for observations, calculations and high-level "
+                                           "operations. Prefer object tools for transfers. Use recover for home.")
+                function["parameters"]["properties"]["motion"] = {
+                    "type": "string", "enum": list(_MOTIONS),
+                    "description": "Only for special goto or gripper motions in this cell, e.g. pushing or joints."}
+        self.active_tools = [f for f in actions + extra if f["function"]["name"] not in paused]
+        return self.active_tools
+
+    def argument_error(self, name, args):
+        why = correction(name, args, self.active_tools)
+        return "Invalid arguments: " + why if why else ""
+
+    def resolve_name(self, name, raw):
+        """Repair placeholder function tags only for unambiguous sensor queries.
+
+        Never infer a motion, code, a terminal action or an omitted argument.
+        Keep the original model output and an explicit repair event for auditing.
+        """
+        if name not in ("function", "functions"):
+            return name
+        try:
+            args = json.loads(raw)
+        except ValueError:
+            return name
+        matches = self.api.matching_names(args)
+        if (len(matches) != 1 or matches[0] not in {"find_objects", "measure_object"}
+                or matches[0] in self.paused):
+            return name
+        self.event(dict(kind="tool_name_resolved", original=name, resolved=matches[0]))
+        return matches[0]
+
+    @property
+    def guidance(self):
+        scene_hint = ""
+        if self.loop.measure_paused and "scan_scene" not in self.paused:
+            scene_hint = ("Same-frame measurement is paused. If an arm blocks the scene, use scan_scene. "
+                          "Otherwise use the refreshed IDs or inspect an uncertain target with an empty wrist.")
+        elif self.loop.measure_paused:
+            scene_hint = "Measurement and scanning paused. Use find_objects or inspect_object."
+        return "\n".join(x for x in (self.protocol_hint, self.loop.hint, scene_hint) if x)
+
+    def retry_message(self, text):
+        # A malformed reply is never executed. Show a trusted schema for a
+        # fresh decision and keep the generated argument values out of it.
+        prefix = "No valid tool call received. No action was taken. Choose one listed tool."
+        match = re.search(r"<function=([a-z_]{1,64})>", text)
+        specs = {s["function"]["name"]: s["function"]["parameters"] for s in self.active_tools}
+        if not match or match[1] not in specs or match[1] in self.paused:
+            return prefix
+        name = match[1]
+        fields = ", ".join(specs[name]["required"]) or "none"
+        return (f"{prefix} If still appropriate use <function={name}>. Required parameters: {fields}. "
+                "Close each parameter once, then end with </function> and </tool_call>.")
+
+    def run(self, name, args):
+        try:
+            if name == "measure_object" and self.loop.measure_paused:
+                raise CallFailed("NotExecuted", "Measurement paused on this frame. Use the refreshed IDs "
+                                 "or inspect_object to change viewpoint.")
+            if name in self.loop.blocked:
+                raise CallFailed("NotExecuted", "Repeated decision paused. Inspect from a new view or change tool.")
+            if error := self.argument_error(name, args):
+                return error, error
+            answer = self.api.call(name, args)
+            data = json.loads(answer)
+            error = None
+            if data.get("status") == "unconfirmed_contact":
+                error = "Unconfirmed contact. Check the load before moving."
+            if name in ("find_objects", "scan_scene") and not data["objects"]:
+                error = "No measured instances. Inspect the image and change the search."
+            return answer, error
+        except CallFailed as exc:
+            error = f"{exc.kind}: {exc}"
+            return error, error
+        except Stop as exc:
+            return str(exc), None
+
+    def feedback(self, name, args, error, turn, before, has_image):
+        """A rejection can end a cell before its requested look() runs."""
+        # Give the decoder concrete tags from the trusted schema. Do not infer an
+        # action from an unknown verb, or copy raw arguments into the system text.
+        self.protocol_hint = ""
+        invalid = bool(error and error.startswith(("Invalid arguments: ", "Invalid call: ")))
+        if invalid and error.startswith("Invalid arguments: "):
+            self.protocol_hint = correction(name, args, self.active_tools) or "Send one tool with valid named parameters."
+        elif invalid:
+            self.protocol_hint = "Send exactly one listed tool per turn. The previous calls were not executed."
+        progress = False
+        if not error:
+            if name in {"pick_object", "pick_and_place", "place_object", "inspect_object"}:
+                progress = self.session.step != before
+            elif name in {"find_objects", "measure_object", "verify_placement", "scan_scene"}:
+                seq = self.session.host.snap.seq
+                progress = seq != self.last_measurement
+                self.last_measurement = seq
+            elif name == "recover" and args.get("action") in ("open", "home", "release_here"):
+                progress = self.session.step != before
+        self.loop.record(name, args, error, progress)
+        refreshed = None
+        # Malformed calls are not failed sensor reads. They must never trigger
+        # a wrist move, a search, or a release review.
+        if name in self.paused:
+            self.protocol_hint = ""
+        if not invalid and not self.session.over:
+            host = self.session.host
+            review = self.api.review
+            self.loop.record_measurement(name, args, error, host.snap.seq, len(host._things()))
+            release = self.session.manipulation.last_release
+            reason = None
+            if release is not None and release is not review.release:
+                review.new_release(release)
+                reason = "release"
+            elif self.loop.needs_refresh:
+                reason = "stalled measurements"
+            if reason:
+                try:
+                    refreshed = review.refresh(self.api, reason, args.get("object_id"))
+                    has_image = True
+                except Stop:
+                    return None
+                if self.loop.needs_refresh:
+                    self.loop.refreshed(host.snap.seq)
+                self.last_measurement = host.snap.seq
+        if error and not invalid and not has_image and not self.session.over:
+            # Don't flood the window with duplicate views of a stationary arm.
+            seq = self.session.host.snap.seq
+            if seq != self.last_picture:
+                try:
+                    self._counted("look", ("all",), {"tile": True})
+                    self.last_picture = seq
+                except (CallFailed, Stop) as exc:
+                    self.event(dict(kind="recovery_view_unavailable", error=str(exc)))
+        self.event(dict(kind="decision", turn=turn, name=name, error=error, step=self.session.step,
+                        paused=sorted(self.paused), hint=self.guidance))
+        return refreshed

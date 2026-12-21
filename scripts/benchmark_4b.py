@@ -111,6 +111,8 @@ def main():
     parser.add_argument("--tasks", choices=TASKS, nargs="+", default=TASKS)
     parser.add_argument("--layouts", nargs="+", type=int, default=LAYOUTS)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--managed-context", action="store_true",
+                       help="Enable the shared RGB agent prompt, context manager and geometry tools")
     parser.add_argument("--gpu", type=int, default=0)
     parser.add_argument("--model-port", type=int, default=18080)
     parser.add_argument("--sam3-port", type=int, default=18300)

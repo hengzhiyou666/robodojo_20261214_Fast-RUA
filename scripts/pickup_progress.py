@@ -6,6 +6,8 @@ from textwrap import indent
 
 
 TOOLS = {
+    "pick_object": "规划抓取并抬升", "pick_and_place": "复测目标并抓取放置", "release_here": "确认原位释放",
+    "rim_pick": "复测并夹持容器边沿", "place": "补偿偏移后放置",
     "task": "读取任务", "state": "读取机械臂状态", "look": "查看相机画面",
     "find": "查找物体", "measure": "测量物体", "goto": "移动机械臂",
     "gripper": "控制夹爪", "home": "机械臂归位", "wait": "等待仿真步进",
@@ -33,9 +35,26 @@ def show_event(event):
         print("[仿真] 已收到初始画面", flush=True)
         if event.get("instruction"):
             print("[任务]", display(event["instruction"]), flush=True)
+    elif kind == "context":
+        print(f"[上下文] 预计输入 {event['estimated']}/{event['input_limit']} token，"
+              f"本轮保留 {len(event['image_ids'])} 张图片，已归档 {event['archived']} 轮", flush=True)
+    elif kind == "support_measurement":
+        print(f"    放置目标中心和顶部 {event['support']} 米，估计误差 {event['err_mm']:.1f} mm", flush=True)
+    elif kind in ("rim_contact", "pinch_contact"):
+        print(f"    估计夹持中心低于边沿 {1000 * event['estimated_depth_m']:.1f} mm，"
+              f"指间距 {1000 * event['width_m']:.1f} mm", flush=True)
+    elif kind == "rim_graspgenx":
+        print(f"    GraspGenX · {display(event['status'])} · 背景 {event.get('background_points', 0)} 点 · "
+              f"桌面检查额外排除 {event.get('table_only_rejected', 0)} 个 · "
+              f"匹配 {event.get('matched_proposals', 0)} 个姿态", flush=True)
+        if event.get("error"):
+            print("    已退回几何规划", display(event["error"]), flush=True)
+    elif kind in ("rim_plan", "pinch_plan") and "effective_depth_m" in event:
+        print(f"    计划有效夹持深度 {1000 * event['effective_depth_m']:.1f} mm，"
+              f"夹爪离桌 {1000 * event['table_clearance_m']:.1f} mm", flush=True)
     elif kind == "turn_start":
         section(f"第 {event['turn']} 轮")
-        print("[Qwen] 正在生成回复和 Python 代码…", flush=True)
+        print("[Qwen] 正在选择操作…", flush=True)
     elif kind == "reply":
         text = event["text"]
         if event["calls"]:
@@ -47,6 +66,13 @@ def show_event(event):
             print(indent(display(text.strip()), "    "), flush=True)
         elif not event["calls"]:
             print("    （空回复）", flush=True)
+    elif kind == "object_tool":
+        print(f"    {display(event['name'])} {display(event['arguments'])}", flush=True)
+    elif kind == "decision":
+        if event["error"]:
+            print("    [反馈]", display(event["error"]), flush=True)
+        if event["paused"]:
+            print("    [暂时限制]", display(event["paused"]), flush=True)
     elif kind == "cell_start":
         print(indent(display(event["code"]), "    "), flush=True)
         print(f"\n[执行] 正在运行第 {event['cell']} 段 Python 代码…", flush=True)
@@ -67,7 +93,8 @@ def show_event(event):
     elif kind == "cell_end":
         if event["error"] and not (event["stopped"] and event["error"].startswith("EpisodeOver:")):
             print("[Python 异常]", display(event["error"]), flush=True)
-        print(f"[执行结束] 耗时 {event['seconds']:.2f} 秒  ·  仿真步数 {event['step']}/{event['limit']}", flush=True)
+        steps = str(event["step"]) + (f"/{event['limit']}" if event["limit"] is not None else "")
+        print(f"[执行结束] 耗时 {event['seconds']:.2f} 秒  ·  仿真步数 {steps}", flush=True)
         if event["stopped"]:
             print("[仿真] 本次任务已结束，正在保存结果…", flush=True)
     elif kind == "finish":

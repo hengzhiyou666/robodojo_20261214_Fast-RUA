@@ -354,7 +354,9 @@ class Scene:
     #: SAM3's words for the bare table top (see TABLE_WORDS)
     table_words = TABLE_WORDS
 
-    def __init__(self, url: str, *, log: Callable[[dict], None] | None = None, client: Sam3Client | None = None):
+    def __init__(self, url: str, *, log: Callable[[dict], None] | None = None, client: Sam3Client | None = None,
+                 oblique_views: bool = False):
+        self.oblique_views = oblique_views
         self.log = log or (lambda event: None)
         self.sam = client or Sam3Client(url)
         try:
@@ -532,6 +534,39 @@ class Scene:
 
     def things(self) -> list[Thing]:
         return [self.records[i].thing for i in sorted(self.records)]
+
+    def head_occluder(self, key: int) -> str | None:
+        """Name a single arm covering most of a stationary object's previous head outline.
+
+        This is evidence about the line of sight only. It cannot confirm the
+        object's current position or be used as a fresh measurement.
+        """
+        rec = self.records.get(key) if type(key) is int and key > 0 else None
+        if (rec is None or rec.set_down or rec.held_by or not rec.thing.found
+                or any(key in grasp for grasp in self.carried.values())):
+            return None
+        old = rec.thing.masks.get("head")
+        if (old is None or old.cam != "head" or type(old.seq) is not int or old.seq != rec.thing.seq
+                or old.seq >= self.host.snap.seq or not isinstance(old.pixels, np.ndarray)
+                or old.pixels.dtype != bool or old.pixels.ndim != 2):
+            return None
+        head = self.views().get("head")
+        if head is None or head.seq != self.host.snap.seq or old.pixels.shape != head.image.shape[:2]:
+            return None
+        labels = head.labels()
+        if not isinstance(labels, np.ndarray) or labels.shape != old.pixels.shape or labels.dtype.kind not in "iu":
+            return None
+        # Labels describe individual links. Count all links of the same arm
+        # together, without adding coverage from the opposite arm.
+        on = labels[old.pixels]
+        if on.size < MIN_PIXELS:
+            return None
+        parts, counts = np.unique(on, return_counts=True)
+        for arm in self.rig.arms:
+            covered = sum(n for part, n in zip(parts, counts) if part > 0 and head.arm_of(part) == arm)
+            if covered > REFIND_HIDDEN * on.size:
+                return arm
+        return None
 
     # -- what the hands carry ----------------------------------------------------------------------
     def grasped(self, tcp, hand: str, thing: int | None = None) -> None:
@@ -742,12 +777,29 @@ class Scene:
                                       {"same as": f"Mask#{target.mask.id}", "by": cand.how})
                     used[cam] = (m, hull.Sight(cam, other.camera, cand.mask, other.blind, table))
         sights = [s for _, s in used.values()]
+        # Associate a fresh fixed-camera outline before solving its depth. A
+        # wrong wrist correspondence can otherwise replace a reliable record.
+        managed = self.oblique_views and remember
+        if managed and view.cam == "head" and prior is None:
+            prior = self._identify(view, first_mask, colour)
         height = prior.height if prior is not None else None
         floor = self.rig.table_z
         if prior is not None and prior.held_by is None and not prior.set_down and prior.height is not None \
                 and target.clicks:
             floor = prior.bottom  # found where it was: still on the same support
         shape, sights = self._solve(sights, height, floor, notes)
+        if managed and prior is not None and shape.ok and not self._position_matches(prior, shape):
+            # A distant same-label instance must never replace the requested
+            # ID. A stationary target with a matching head outline can still
+            # be localized for a new inspection, not for a two-view placement.
+            if (view.cam == "head" and not shape.single and height is not None
+                    and self._head_overlap(prior, first_mask) >= SAME_THING_IOU):
+                notes.append("Rejected a displaced cross-camera match. Inspect from a fresh angle.")
+                sights = [first]
+                shape = hull.single(first, floor, height=height)
+            if not shape.ok or not self._position_matches(prior, shape):
+                return self._missing(target, prior, "Position inconsistent with this object. "
+                                     "Find a fresh outline.", covered=False), shape, sights
         if not shape.ok:
             why = shape.notes[-1] if shape.notes else "no solid fits the outlines"
             return self._missing(target, prior, why), shape, sights
@@ -782,6 +834,8 @@ class Scene:
         rec = prior
         if rec is None:
             rec = self._identify(target.view, masks[target.view.cam].pixels, colour)
+            if self.oblique_views and remember and rec and not self._position_matches(rec, shape):
+                return self._missing(target, rec, "Inconsistent position. Reinspect this object.", covered=False)
         thing_id = rec.thing.id if rec is not None else 0
         on, on_z, held_by = self._support(shape, thing_id)
         warnings = []
@@ -928,6 +982,22 @@ class Scene:
             return f"{said}: measure it in another camera's picture"
         return f"{said}: move the arm aside and measure again, or measure it in another camera's picture"
 
+    def _head_overlap(self, rec: _Record, pixels: np.ndarray) -> float:
+        """Only the fixed camera has comparable pixel coordinates over time."""
+        if rec.set_down or rec.held_by or self._carrier(rec.thing.id):
+            return 0.
+        old = rec.thing.masks.get("head")
+        if old is None or old.pixels.shape != pixels.shape:
+            return 0.
+        return iou(old.pixels, pixels)
+
+    def _position_matches(self, rec: _Record, shape: hull.Shape) -> bool:
+        # Use the estimated point after carrying, not its old table location.
+        # A newly placed layer can change the top and the vertical centroid.
+        expected = self._solid_now(rec.thing.id, rec).mean(axis=0)
+        radius = max(rec.thing.size[:2]) / 2
+        return math.dist(expected[:2], shape.center[:2]) <= max(MOVED, radius)
+
     def _identify(self, view: View, pixels: np.ndarray, colour) -> _Record | None:
         """The remembered object this outline shows, if any."""
         best = None
@@ -936,6 +1006,12 @@ class Scene:
             if region is None or share < 0.5:
                 continue
             overlap = iou(region, pixels)
+            if self.oblique_views and view.cam == "head":
+                # A stable measured silhouette is stronger than an estimated
+                # post-release projection, especially after outlines merge.
+                history = self._head_overlap(rec, pixels)
+                if history >= SAME_THING_IOU:
+                    overlap = max(overlap, history) + history * REFIND_IOU
             if overlap < SAME_THING_IOU:
                 continue
             gap = colour_gap(rec.colour, colour)
@@ -990,6 +1066,13 @@ class Scene:
 
     def _hover_advice(self, shape: hull.Shape, held_by: str | None) -> str:
         busy = {arm for arm in ARMS if self._holding(arm)} | ({held_by} if held_by else set())
+        if self.oblique_views:
+            free = [arm for arm in self.rig.arms if arm not in busy]
+            if not free or held_by or shape.center is None:
+                return "size is approximate, use existing views until an empty wrist can inspect the object"
+            arm = min(free, key=lambda a: math.dist(self.rig.bases[a][0][:2], shape.center[:2]))
+            return (f"inspect from the side with robot.side_view('{arm}', obj) using this Thing as obj, "
+                    "then remeasure it")
         got = self._look_pose(shape, busy)
         if got is None:
             alt = self._look_pose(shape, set()) if busy else None
@@ -1165,6 +1248,11 @@ class Scene:
                 if view.held is not None and np.count_nonzero(m & view.held) >= ON_ROBOT * area:
                     continue  # what the gripper holds, over the remembered object
                 overlap = iou(m, region)
+                if self.oblique_views and view.cam == "head":
+                    gap = colour_gap(rec.colour, colour_of(view.lab, m, view.blind))
+                    if math.isfinite(gap) and gap > SAME_THING_COLOUR:
+                        continue
+                    overlap = max(overlap, self._head_overlap(rec, m))
                 if overlap >= REFIND_IOU:
                     if view.cam not in best or overlap > best[view.cam][0]:
                         best[view.cam] = (overlap, m, float(seg.score))
@@ -1184,7 +1272,8 @@ class Scene:
         if best:
             top_iou = max(b[0] for b in best.values())
             cam = next(c for c in ORDER if c in best)
-            if best[cam][0] < top_iou - 0.15:
+            trusted_head = (self.oblique_views and cam == "head" and best[cam][0] >= SAME_THING_IOU)
+            if not trusted_head and best[cam][0] < top_iou - 0.15:
                 cam = max(best, key=lambda c: best[c][0])
             view = views[cam]
             overlap, m, score = best[cam]

@@ -17,6 +17,12 @@ export RUA_HARNESS_SAM3_URL="http://127.0.0.1:${SAM3_PORT:-18300}"
 export RUA_HARNESS_API=openai RUA_HARNESS_API_KEY_FILE='' OPENAI_API_KEY=local-eval
 export RUA_HARNESS_STREAM=false RUA_HARNESS_RESPONSES=false RUA_HARNESS_REASONING_EFFORT=''
 export RUA_HARNESS_SCRIPT='' EVAL_ENV_TYPE=sim PYTHONNOUSERSITE=1 PRIVACY_CONSENT=N
+# Machine-local offline assets for the managed wrist pipeline. An explicit
+# environment value takes priority, including an empty string to disable it.
+if [[ ${RUA_HARNESS_MANAGED_CONTEXT:-0} == 1 && ! -v RUA_GRASPGENX_ROOT && -s "$_project/runtime/graspgenx-root.txt" ]]; then
+    RUA_GRASPGENX_ROOT=$(<"$_project/runtime/graspgenx-root.txt")
+    export RUA_GRASPGENX_ROOT
+fi
 export ROBODOJO_MAX_BASH_RETRIES=1
 export NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1
 unset PYTHONPATH PYTHONHOME VIRTUAL_ENV HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy

@@ -25,6 +25,10 @@ max_tokens: 8192
 stream: false
 responses: false
 history_reasoning: false
+# Opt in on both client and server with RUA_HARNESS_MANAGED_CONTEXT=1.
+managed_context: false
+context_window: 32768
+context_keep_turns: 3
 skills: false
 ladder: false
 

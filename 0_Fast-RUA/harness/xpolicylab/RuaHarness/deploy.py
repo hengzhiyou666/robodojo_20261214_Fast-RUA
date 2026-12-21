@@ -2,14 +2,24 @@
 
 1. ``get_action`` may answer "wait" while the model is thinking: poll again while the simulation holds.
 2. An empty answer means the agent finished: leave the loop and let RoboDojo judge the scene.
-3. Every observation carries the episode's step count and limit, and the verdict returns at trial end.
+3. Managed observations carry only the official description, sensors and camera sync.
+   The policy counts its own actions. Trial identifiers are sent only with the final record.
 """
 
 from __future__ import annotations
 
 import os
+import sys
 import time
+from pathlib import Path
 from typing import Any
+
+# The standalone XPolicyLab client imports this directory through a symlink, like model.py.
+_HARNESS_SRC = Path(__file__).resolve().parents[2] / "src"
+if str(_HARNESS_SRC) not in sys.path:
+    sys.path.append(str(_HARNESS_SRC))
+
+from rua_harness.xpl import policy_input  # noqa: E402
 
 STATUS_KEY = "rua_harness"
 
@@ -28,11 +38,15 @@ def _renders_current_state() -> bool:
 _FRESH_PICTURES = None
 
 
-def _episode_status(env: Any) -> dict:
+def _pictures_behind() -> int:
     global _FRESH_PICTURES
     if _FRESH_PICTURES is None:
         _FRESH_PICTURES = _renders_current_state()
-    status: dict[str, Any] = {"pictures_behind": 0 if _FRESH_PICTURES else 1}
+    return 0 if _FRESH_PICTURES else 1
+
+
+def _episode_status(env: Any) -> dict:
+    status: dict[str, Any] = {"pictures_behind": _pictures_behind()}
     if hasattr(env, "_rua_harness_timing"):
         status["timing"] = dict(env._rua_harness_timing)
     counts = getattr(env, "take_action_cnt", None)
@@ -51,6 +65,12 @@ def _episode_status(env: Any) -> dict:
                 break
             except (TypeError, ValueError):
                 continue
+    status.update(_trial_labels(env))
+    return status
+
+
+def _trial_labels(env: Any) -> dict:
+    status = {}
     for attr in ("task_name", "eval_seed"):
         value = getattr(env, attr, None)
         if value is not None:
@@ -81,6 +101,7 @@ def _close_out(env: Any) -> None:
 
 def eval_one_episode(TASK_ENV: Any, model_client: Any) -> None:
     model_client.call(func_name="reset")
+    managed = policy_input.managed_context_enabled(getattr(TASK_ENV, "deploy_cfg", None))
     gui = os.environ.get("HEADLESS") == "0"
     if gui:
         # Frame the two arms and table in the viewport. Observation cameras stay fixed.
@@ -93,6 +114,7 @@ def eval_one_episode(TASK_ENV: Any, model_client: Any) -> None:
         from rua_harness.xpl.trajectory import Trajectory
         recorder = Trajectory(os.environ["RUA_HARNESS_TRAJECTORY_PATH"])
     previous_action = None
+    actions_taken = 0
 
     def observe(final: bool = False):
         start = time.monotonic()
@@ -102,19 +124,26 @@ def eval_one_episode(TASK_ENV: Any, model_client: Any) -> None:
             elapsed = time.monotonic() - start
             counters["observation_s"] += elapsed
             counters["simulator_s"] += elapsed
-        if os.environ.get("RUA_HARNESS_HEAD_DEPTH") == "1":
-            for cam, fields in (obs.get("vision") or {}).items():
-                fields.pop("depth", None)
-                if cam != "cam_head":
-                    fields.pop("approximate_depth", None)
-        extra = dict(obs.get("additional_info") or {})
-        extra[STATUS_KEY] = _episode_status(TASK_ENV)
-        obs["additional_info"] = extra
-        if recorder is not None and recorder.last_step != extra[STATUS_KEY].get("step"):
+        if managed:
+            obs = policy_input.wire_observation(obs, pictures_behind=_pictures_behind())
+            step = actions_taken
+        else:
+            if os.environ.get("RUA_HARNESS_HEAD_DEPTH") == "1":
+                for cam, fields in (obs.get("vision") or {}).items():
+                    fields.pop("depth", None)
+                    if cam != "cam_head":
+                        fields.pop("approximate_depth", None)
+            extra = dict(obs.get("additional_info") or {})
+            extra[STATUS_KEY] = _episode_status(TASK_ENV)
+            obs["additional_info"] = extra
+            step = extra[STATUS_KEY].get("step")
+        if recorder is not None and recorder.last_step != step:
             start = time.monotonic()
-            recorder.append(obs, previous_action)
+            frame = policy_input.policy_observation(obs, step=step) if managed else obs
+            recorder.append(frame, previous_action)
             counters["recording_s"] += time.monotonic() - start
-            extra[STATUS_KEY]["timing"] = dict(counters)
+            if not managed:
+                extra[STATUS_KEY]["timing"] = dict(counters)
         return obs
 
     try:
@@ -133,6 +162,7 @@ def eval_one_episode(TASK_ENV: Any, model_client: Any) -> None:
                 start = time.monotonic()
                 try:
                     TASK_ENV.take_action(action)
+                    actions_taken += 1
                 finally:
                     elapsed = time.monotonic() - start
                     counters["physics_s"] += elapsed
@@ -145,18 +175,20 @@ def eval_one_episode(TASK_ENV: Any, model_client: Any) -> None:
                 observe(final=True)
             except Exception as exc:
                 print(f"[RuaHarness] final trajectory observation failed: {type(exc).__name__}: {exc}", flush=True)
-        _close_out(TASK_ENV)
-        verdict = _episode_status(TASK_ENV)
+        if not managed:
+            _close_out(TASK_ENV)
+        verdict = _trial_labels(TASK_ENV) if managed else _episode_status(TASK_ENV)
         try:
             verdict["success"] = bool(TASK_ENV.success[0])
         except (TypeError, IndexError, AttributeError):
             verdict["success"] = False
-        try:
-            scores = TASK_ENV.reward_manager.get_score() if hasattr(TASK_ENV, "get_score") else None
-            if scores is not None:
-                verdict["progress"] = 100.0 if verdict["success"] else float(scores[0])
-        except Exception:  # noqa: BLE001
-            pass
+        if not managed:
+            try:
+                scores = TASK_ENV.reward_manager.get_score() if hasattr(TASK_ENV, "get_score") else None
+                if scores is not None:
+                    verdict["progress"] = 100.0 if verdict["success"] else float(scores[0])
+            except Exception:  # noqa: BLE001
+                pass
         if recorder is not None:
             recorder.close(verdict)
         try:

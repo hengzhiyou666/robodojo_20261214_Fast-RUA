@@ -11,16 +11,33 @@ from __future__ import annotations
 import os
 import threading
 import traceback
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
+from ..motion.driver import EpisodeOver
 from ..state import STATUS_KEY
 from .bridge import Bridge
+from .policy_input import managed_context_enabled, policy_observation, terminal_record
 
 #: The checkout this package lives in; relative result paths are taken from here.
 RUA_HARNESS_ROOT = Path(__file__).resolve().parents[3]
 #: Two six-joint arms with one gripper joint each, driven by joint targets.
 ARM_DIM, EE_DIM = [6, 6], [1, 1]
+
+
+class _ManagedBridge(Bridge):
+    """Only wait_verdict(), used during wrap-up, returns the private final record."""
+
+    @property
+    def verdict(self) -> dict | None:
+        return {"step": self.actions_out} if self.over else None
+
+    def act(self, action: dict) -> tuple[int, dict[str, Any]]:
+        try:
+            return super().act(action)
+        except EpisodeOver:
+            raise EpisodeOver({"step": self.actions_out}) from None
 
 
 def hold_still(obs: dict[str, Any]) -> dict[str, list[float]]:
@@ -37,6 +54,8 @@ def hold_still(obs: dict[str, Any]) -> dict[str, list[float]]:
 class PolicyHost:
     def __init__(self, cfg: dict[str, Any]):
         self.cfg = dict(cfg or {})
+        self.managed_context = managed_context_enabled(self.cfg)
+        self._bridge_type = _ManagedBridge if self.managed_context else Bridge
         self.poll_s = float(self.cfg.get("poll_s") or 20.0)
         if os.environ.get("HEADLESS") == "0":
             # Give the simulator time to process window events during inference.
@@ -45,7 +64,7 @@ class PolicyHost:
         root = Path(os.environ.get("RUA_HARNESS_RESULT_DIR") or self.cfg.get("result_dir") or "results").expanduser()
         self.result_dir = root if root.is_absolute() else RUA_HARNESS_ROOT / root
         self.debug = str(os.environ.get("EVAL_ENV_TYPE") or "").lower() == "debug"
-        self.bridge = Bridge(self.poll_s)
+        self.bridge = self._bridge_type(self.poll_s)
         self.thread: threading.Thread | None = None
         self.last_obs: dict[str, Any] = {}
         self.episodes = 0
@@ -68,13 +87,22 @@ class PolicyHost:
     # -- XPolicyLab calls ------------------------------------------------------------------------
     def reset(self) -> None:
         self.last_obs = {}
-        if self.debug:
+        if self.debug and not self.managed_context:
             return
         self.bridge.abandon()  # an episode still running belongs to a trial the client has left
-        self.bridge = Bridge(self.poll_s)
+        self.bridge = self._bridge_type(self.poll_s)
         self.thread = None
 
     def update_obs(self, obs: dict[str, Any]) -> None:
+        if self.managed_context:
+            try:
+                obs = policy_observation(obs, step=self.bridge.actions_out)
+            except Exception:
+                # Release both get_action and any in-flight act before reporting the bad RPC.
+                self.last_obs = {}
+                self.bridge.finish()
+                self.bridge.abandon()
+                raise
         self.last_obs = obs
         if self.debug:
             return
@@ -88,13 +116,24 @@ class PolicyHost:
 
     def get_action(self) -> list:
         if self.debug:
+            if self.managed_context and self.bridge.over:
+                return []
             return [hold_still(self.last_obs)]
-        return self.bridge.next_actions()
+        actions = self.bridge.next_actions()
+        if self.managed_context and not actions and not self.bridge.over:
+            # Finish means no further decisions. Send ordinary joint holds until
+            # the environment itself terminates, without touching its verdict.
+            self.bridge.actions_out += 1
+            return [hold_still(self.last_obs)]
+        return actions
 
     def on_trial_end(self, result: dict[str, Any] | None = None) -> bool:
-        if self.debug:
+        if self.debug and not self.managed_context:
             return True
-        self.bridge.conclude(dict(result or {}))
+        verdict = dict(result or {})
+        if self.managed_context:
+            verdict = terminal_record(verdict, step=self.bridge.actions_out)
+        self.bridge.conclude(verdict)
         thread = self.thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(self.wrap_up_s)  # the record is written before the client moves on
@@ -103,9 +142,14 @@ class PolicyHost:
     # -- the episode -----------------------------------------------------------------------------
     def _episode(self, bridge: Bridge, info: dict[str, Any]) -> None:
         try:
-            from ..runtime.episode import play
+            from ..runtime.episode import Settings, play
 
-            play(bridge, info, self.cfg, self.result_dir)
+            cfg = self.cfg
+            if self.managed_context:
+                # XPolicyLab includes evaluator identifiers in deploy_cfg too.
+                cfg = {f.name: cfg[f.name] for f in fields(Settings) if f.name in cfg}
+                cfg["managed_context"] = True
+            play(bridge, info, cfg, self.result_dir)
         except Exception:  # noqa: BLE001 - reported, and the client is released below
             print("[RuaHarness] the episode failed:\n" + traceback.format_exc(), flush=True)
         finally:

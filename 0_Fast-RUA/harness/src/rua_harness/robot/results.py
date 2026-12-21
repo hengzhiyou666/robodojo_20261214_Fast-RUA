@@ -370,7 +370,9 @@ class Status:
         return self.arms["right"]
 
     def __repr__(self) -> str:
-        budget = "" if self.step is None else f"step {self.step} of {self.step_limit} ({self.steps_left} left)"
+        budget = "" if self.step is None else f"step {self.step}"
+        if self.steps_left is not None:
+            budget += f" of {self.step_limit} ({self.steps_left} left)"
         return "\n".join([budget] + [repr(a) for a in self.arms.values()])
 
     __str__ = __repr__

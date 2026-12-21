@@ -29,6 +29,8 @@ class RoboDojoSession(Session):
         self.first: Snapshot | None = None
         self.rec = None
         self.head_depth = False
+        self.manipulation = None
+        self.object_tools = None
 
     # -- lifetime ------------------------------------------------------------------------------
     def open(self, settings, rec, attach: Attach) -> None:
@@ -44,6 +46,19 @@ class RoboDojoSession(Session):
                               on_step=self._log_state, speed=speed_named(settings.motion))
         self.first = first
         self.perception = scene is not None
+        if settings.managed_context:
+            from .manipulation import Manipulation
+            from .object_tools import ObjectTools
+            from .oblique import overhead_inspection
+            if first.head_depth is not None or not first.instruction.strip() or first.info.get("task_name"):
+                raise ValueError("Managed mode requires a filtered RGB observation and official description")
+            self.manipulation = Manipulation(self.host)
+            self.object_tools = ObjectTools(self)
+            self.host.driver.hover_guard = overhead_inspection
+            self.proxy = "rua_harness.xpl.managed_proxy"
+
+    def prompt_folder(self) -> str:
+        return "managed" if self.manipulation else super().prompt_folder()
 
     def prompt_variant(self) -> str | None:
         return "head_depth" if self.head_depth else None
@@ -56,18 +71,16 @@ class RoboDojoSession(Session):
         except ImportError:
             return None
         try:
-            return Scene(settings.sam3_url, log=self.rec.event)
+            return Scene(settings.sam3_url, log=self.rec.event, oblique_views=settings.managed_context)
         except Exception as exc:  # noqa: BLE001 - run without perception, and say so
             self.errors.append(f"perception unavailable: {exc}")
             self.rec.event({"kind": "perception_unavailable", "error": str(exc)})
             return None
 
     def conclude(self, timeout_s: float) -> dict | None:
-        verdict = None
         if not self.bridge.over:
             self.bridge.finish()
-            verdict = self.bridge.wait_verdict(timeout_s)
-        return verdict or self.bridge.verdict
+        return self.bridge.wait_verdict(timeout_s)
 
     # -- during the episode ----------------------------------------------------------------------
     @property
@@ -80,13 +93,18 @@ class RoboDojoSession(Session):
 
     def dispatch(self, name: str, args: tuple, kwargs: dict) -> Any:
         self.rec.event({"kind": "robot_call_start", "name": name, "dry_run": kwargs.get("dry_run") is True})
+        if self.manipulation is not None:
+            if name == "scan_scene":
+                return self.object_tools.scan_scene(*args, **kwargs)
+            return self.manipulation.dispatch(name, args, kwargs)
         return self.host.dispatch(name, args, kwargs)
 
     def timing(self) -> dict[str, float]:
         return self.bridge.timing()
 
     def card(self, settings) -> tuple[str, dict]:
-        return cards.task_card(self.first, with_ladder=settings.ladder, with_skill=settings.skills)
+        return cards.task_card(self.first, with_ladder=settings.ladder, with_skill=settings.skills,
+                               managed=self.manipulation is not None)
 
     def start_pictures(self) -> list[tuple[str, np.ndarray]]:
         return [(cam, self.first.images[cam]) for cam in CAMERAS if cam in self.first.images]
@@ -110,8 +128,9 @@ class RoboDojoSession(Session):
         return f"The episode is over: {describe_verdict(self.bridge.verdict)}."
 
     def result_fields(self, verdict: dict) -> dict[str, Any]:
-        return {"task": self.info.get("task_name"), "seed": self.info.get("eval_seed"),
-                "layout": self.info.get("layout"), "instruction": self.instruction}
+        labels = verdict if self.manipulation is not None else self.info
+        return {"task": labels.get("task_name"), "seed": labels.get("eval_seed"),
+                "layout": labels.get("layout"), "instruction": self.instruction}
 
     # -- records ---------------------------------------------------------------------------------
     def _log_state(self, seq: int, obs: dict[str, Any], action: dict | None) -> None:

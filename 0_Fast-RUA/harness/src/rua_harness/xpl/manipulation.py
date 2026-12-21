@@ -1,0 +1,270 @@
+"""Episode-local, model-invoked pick and place primitives for compact objects and thin circular walls."""
+
+from __future__ import annotations
+
+from math import dist
+
+import numpy as np
+
+from ..geometry import angle_between
+from ..kernel.host import CallFailed
+from ..motion.grasp_geometry import TABLE_MARGIN_M, grasp_metrics
+from ..motion.ik import ROT_TOL
+from ..motion.pose import rotation_of
+from ..robot.host import point_of
+from ..robot.results import Mask, NotFound, Thing
+from .dynamic_tools import DynamicToolManager
+from .grasp_planner import GraspPlanner
+from .grasp_state import Carry, GraspStateManager
+from .oblique import observe
+from .rim_vision import initial
+from .support import measure_support
+
+
+class Manipulation:
+    def __init__(self, host):
+        self.host = host
+        self.state = GraspStateManager()
+        self.carries = self.state.carries
+        self.tools = DynamicToolManager(host, self.state)
+        self.planner = GraspPlanner(host)
+        self.last_release = None
+
+    def context_state(self):
+        return dict(self.state.snapshot(), tools=self.tools.snapshot())
+
+    def _refresh(self):
+        # Waiting or moving the opposite arm can also lead to a slipped load.
+        # During an interrupted open the command is already "open", so a
+        # False reading alone cannot certify release.
+        for arm, carry in list(self.carries.items()):
+            if carry.opening:
+                continue
+            held = self.host.driver.holding(arm)
+            if held is False:
+                del self.carries[arm]
+                self.host.log(dict(kind="grasp_lost", arm=arm, step=self.host.snap.step))
+            elif held is None:
+                carry.status = "uncertain"
+
+    def dispatch(self, name, args, kwargs):
+        tools = {"side_view": self.side_view, "rim_pick": self.pick, "place": self.place,
+                 "pick_object": self.pick_object, "pick_and_place": self.pick_and_place,
+                 "release_here": self.release_here}
+        self._refresh()
+        if name not in tools:
+            attempt = self.tools.before(name, args, kwargs)
+            try:
+                result = self.host.dispatch(name, args, kwargs)
+                self.tools.after(name, result, attempt)
+                return result
+            finally:
+                self._refresh()
+        if not args or args[0] not in self.host.rig.arms:
+            raise CallFailed("ValueError", "Select one arm.")
+        arm = args[0]
+        is_pick = name in ("rim_pick", "pick_object", "pick_and_place")
+        if (is_pick or name == "side_view") and arm not in self.carries and self.host.driver.squeezing(arm):
+            if self.host.driver.holding(arm) is not False:
+                raise CallFailed("NotExecuted", "Inspect the manually closed hand first. Use an empty arm.")
+        key = None
+        try:
+            if is_pick or name == "place":
+                source = args[1] if is_pick and len(args) > 1 else None
+                index = 2 if is_pick else 1
+                goal = args[index] if len(args) > index else kwargs.get("destination")
+                mode = "rim" if is_pick else None
+                if name in ("pick_object", "pick_and_place"):
+                    mode = self.planner.route(source, kwargs.get("grasp_mode", "auto"))
+                key = self.state.attempt(name, arm, source, goal, mode)
+            result = tools[name](*args, **kwargs)
+        except (ValueError, NotFound, CallFailed) as exc:
+            if key is not None:
+                count = self.state.failed(name, arm, key, exc)
+                if count >= 2:
+                    advice = ("Inspect the grasp and check the support." if arm in self.carries else
+                              "Change viewpoint with side_view and remeasure, or use the other arm.")
+                    raise CallFailed(getattr(exc, "kind", "ValueError"), f"{exc} {advice}") from None
+            if isinstance(exc, CallFailed):
+                raise
+            raise CallFailed("ValueError", str(exc)) from None
+        if result["status"] == "unconfirmed_contact":
+            self.state.failed(name, arm, key)
+        else:
+            self.state.succeeded(arm, name)
+            if is_pick or name == "place":
+                self.tools.memory.records[arm].clear()
+        self.host.log({"kind": name, "step": self.host.snap.step, **result})
+        return result
+
+    def side_view(self, arm, source, *, alternate=False):
+        if arm in self.carries:
+            raise ValueError("Use an empty hand for inspection.")
+        target = initial(self.host, source)
+        _, _, metrics = observe(self.host, target, arm, view_index=self.state.view_index(arm) + int(alternate))
+        return dict(arm=arm, status="observed", **metrics)
+
+    def _support(self, obj, inspect_arm=None):
+        if obj is None:
+            return None
+        if isinstance(obj, (Thing, Mask)):
+            return measure_support(self.host, obj, inspect_arm=inspect_arm,
+                                   view_index=self.state.view_index(inspect_arm))
+        p = point_of(obj)
+        if p[2] < self.host.rig.table_z:
+            raise ValueError("Support below the table.")
+        return tuple(map(float, p))
+
+    def _require_load(self, arm):
+        self._refresh()
+        carry = self.carries.get(arm)
+        if carry is None:
+            raise CallFailed("Dropped", "No confirmed load. Inspect the hand and scene.")
+        if carry.opening or self.host.driver.holding(arm) is not True:
+            raise CallFailed("Blocked", "Uncertain grip or partial release. Inspect before continuing.")
+        carry.status = "holding"
+        return carry
+
+    def _go(self, arm, point, angles, **kwargs):
+        pitch, yaw, roll = angles
+        if arm in self.carries:
+            self._require_load(arm)
+        try:
+            move = self.host.dispatch("goto", (arm, point), dict(
+                pitch=pitch, yaw=yaw, roll=roll, path="line", gentle=True, check_hand_clearance=True, **kwargs))
+            if move.dropped:
+                raise CallFailed("Dropped", str(move))
+            if move.blocked or dist(move.at, point) > (self.host.rig.tip_reach - self.host.rig.grasp_reach) / 2:
+                raise CallFailed("Blocked", f"Motion ended short. Inspect before continuing. {move}")
+            if arm in self.carries:
+                carry = self._require_load(arm)
+                actual = self.host.driver.grasp_pose(arm)[:3, :3]
+                if angle_between(actual, rotation_of(*carry.angles)) > ROT_TOL:
+                    raise CallFailed("Blocked", "Loaded wrist orientation changed. Inspect before continuing.")
+            return move
+        except CallFailed as exc:
+            if exc.kind == "Dropped":
+                self.carries.pop(arm, None)
+            elif arm in self.carries:
+                self.carries[arm].status = "interrupted"
+            raise
+
+    def _look(self, arm, note):
+        self.host.dispatch("look", (["head", f"{arm}_wrist"],), {"tile": True, "note": note})
+
+    def pick_object(self, arm, source, destination=None, *, grasp_mode="auto"):
+        return self.pick(arm, source, destination, grasp_mode=grasp_mode)
+
+    def pick(self, arm, source, destination=None, *, grasp_mode="rim"):
+        if arm in self.carries:
+            raise ValueError("A previous grasp is still active.")
+        if (isinstance(source, (Mask, Thing)) and isinstance(destination, type(source))
+                and source.id == destination.id):
+            raise ValueError("Select different source and destination objects.")
+        item, prior = self.planner.locate(source)
+        goal = self._support(destination, inspect_arm=arm)
+        grasp = self.planner.prepare(arm, item, prior, goal, mode=grasp_mode,
+                                     view_index=self.state.view_index(arm))
+        return self._execute(arm, item, destination, goal, grasp.geometry, grasp.path, grasp.mode)
+
+    def _execute(self, arm, source, destination, goal, shape, chosen, mode):
+        host = self.host
+        clearance, depth, quality = grasp_metrics(
+            host.rig, [chosen.grasp], [rotation_of(*chosen.angles)], shape.top)
+        host.log({"kind": f"{mode}_plan", "table_clearance_m": float(clearance[0]),
+                  "effective_depth_m": float(depth[0]), "depth_score": float(quality[0]),
+                  "arm": arm, "source_xy": [shape.x, shape.y], "top": shape.top,
+                  "radius": shape.radius, "goal": goal, "angles": chosen.angles, "grasp": chosen.grasp,
+                  "pre": chosen.pre, "lift": chosen.lift, "planned_depth_m": shape.top - chosen.grasp[2]})
+        self._go(arm, chosen.pre, chosen.angles, grip="open")
+        self._go(arm, chosen.grasp, chosen.angles)
+        # Recheck the achieved pose, including angular error, before closing.
+        reached = host.driver.grasp_pose(arm)
+        gap, engagement, _ = grasp_metrics(host.rig, reached[None, :3, 3], reached[None, :3, :3], shape.top)
+        if gap[0] < TABLE_MARGIN_M or engagement[0] <= 0:
+            raise CallFailed("Blocked", "Insufficient table clearance or pad engagement. Inspect before retrying.")
+        # The wall planner targets the outer third of a fitted opening.
+        # Reject a centred contact even if it clears the table.
+        if mode == "rim" and dist(reached[:2, 3], (shape.x, shape.y)) < shape.radius / 2:
+            raise CallFailed("Blocked", "Grasp point is inside the fitted opening. Inspect the rim again.")
+        grip = host.dispatch("gripper", (arm, "close"), {})
+        pad = host.driver.grasp_pose(arm)[:3, 3]
+        offset = tuple(map(float, pad - (shape.x, shape.y, host.rig.table_z)))
+        report = dict(arm=arm, grasp_mode=mode, source=source.id, target=getattr(destination, "id", None), goal=goal,
+                      width_m=float(grip.width_m), estimated_depth_m=float(shape.top - pad[2]))
+        host.log({"kind": f"{mode}_contact", **report, "holding": grip.holding, "xyz": pad.tolist(),
+                  "preclose_table_clearance_m": float(gap[0]), "preclose_effective_depth_m": float(engagement[0])})
+        if grip.holding is not False:
+            # Record contact before lifting. A refused lift may leave a held load.
+            self.carries[arm] = Carry(
+                offset, goal, chosen.lift[2], chosen.pre[2] - chosen.grasp[2], chosen.angles,
+                source.id, report["target"], "holding" if grip.holding else "uncertain", mode=mode,
+            )
+        if not grip.holding:
+            self._look(arm, "uncertain closure, inspect before moving")
+            return dict(report, status="unconfirmed_contact")
+        self._go(arm, chosen.lift, chosen.angles)
+        self._look(arm, "after lift, check load and alignment")
+        return dict(report, status="lifted_unverified", offset=offset)
+
+    def pick_and_place(self, arm, source, destination, *, grasp_mode="auto"):
+        """One model-selected transfer, stopping before release on uncertain contact."""
+        if destination is None or grasp_mode not in ("auto", "rim", "pinch"):
+            raise ValueError("Supply a support and use auto, pinch or rim.")
+        result = self.pick(arm, source, destination, grasp_mode=grasp_mode)
+        if result["status"] != "lifted_unverified":
+            return result
+        placed = self.place(arm)
+        return {**result, **placed}
+
+    def _open(self, arm, target=None):
+        carry = self.carries[arm]
+        carry.opening = True
+        carry.status = "uncertain"
+        # Keep a guarded recovery state if opening fails or only partly succeeds.
+        grip = self.host.dispatch("gripper", (arm, "open"), {})
+        if grip.holding is not False or not (grip.opening >= self.host.rig.gripper.jammed):
+            raise CallFailed("Blocked", "Release unconfirmed. Inspect the gripper before moving.")
+        del self.carries[arm]
+        # A placement can change the height underneath another planned
+        # transfer. Invalidate its saved support, never its grip transform.
+        pad = self.host.driver.grasp_pose(arm)[:3, 3]
+        centre = pad[:2] - np.asarray(carry.offset[:2])
+        self.last_release = dict(source=carry.source, target=target, xy=tuple(map(float, centre)),
+                                 seq=self.host.snap.seq)
+        for key in (carry.source, target):
+            self.tools.measured.pop(key, None)
+        for other in self.carries.values():
+            if other.goal and dist(centre, other.goal[:2]) <= self.host.rig.gripper.open_gap_m:
+                other.goal = None
+                other.target = None
+
+    def release_here(self, arm, *, confirm=False):
+        if arm not in self.carries or confirm is not True:
+            raise ValueError("Inspect the load and safe support first. Explicit confirm=True required.")
+        self._open(arm)
+        self._look(arm, "local release, verify the scene")
+        return dict(arm=arm, status="released_unverified")
+
+    def place(self, arm, destination=None):
+        if arm not in self.carries:
+            raise ValueError("No active grasp. Inspect the hand before continuing.")
+        carry = self._require_load(arm)
+        goal = self._support(destination) if destination is not None else carry.goal
+        if goal is None:
+            raise ValueError("Supply a support Thing or bottom xyz.")
+        span = self.host.rig.tip_reach - self.host.rig.grasp_reach
+        release = np.add(goal, carry.offset)
+        release[2] += span / 2
+        current = self.host.driver.grasp_pose(arm)[:3, 3]
+        above = (*release[:2], max(current[2], carry.height, release[2] + carry.retreat))
+        if above[2] > current[2] + span / 2:
+            self._go(arm, (*current[:2], above[2]), carry.angles)
+        self._go(arm, above, carry.angles)
+        self._go(arm, release, carry.angles)
+        target = carry.target if destination is None else getattr(destination, "id", None)
+        self._open(arm, target)
+        self._go(arm, above, carry.angles)
+        self._look(arm, "after release, verify placement")
+        return dict(arm=arm, status="released_unverified", source=carry.source, target=target,
+                    support=goal, pad=release.tolist())

@@ -1,0 +1,107 @@
+"""Managed RGB policy instructions, tested without a robot or a model."""
+
+import re
+from types import SimpleNamespace
+import unittest
+
+from rua_harness.runtime import card
+from rua_harness.runtime.context_manager import ContextManager
+from rua_harness.runtime.context_manager.world_state import RobotContext
+from rua_harness.runtime.conversation import Conversation
+from rua_harness.runtime.episode import TOOLS
+from rua_harness.runtime.managed_actions import ManagedActions
+from rua_harness.state import parse_obs
+from rua_harness.xpl.object_tools import ObjectTools
+from rua_harness.xpl.session import RoboDojoSession
+
+
+class ManagedPromptTests(unittest.TestCase):
+    def test_paused_transfer_example_and_priority_return_only_after_progress(self):
+        session = SimpleNamespace(manipulation=SimpleNamespace(carries={}), host=SimpleNamespace(_things=list))
+        actions = ManagedActions(session, None, {}, None)
+        context = ContextManager()
+        context.robot.tool_prompt = "- left (empty) Prefer pick_and_place for transfers."
+        c = Conversation(card.system_prompt("managed"))
+        c.user("Move a part.")
+        for _ in range(2):
+            actions.loop.record("pick_and_place", {"source_id": 1}, "failed")
+        active = actions.tools(TOOLS)
+        system = context.for_prompt(c, active, paused=actions.paused)[0]["content"]
+        self.assertNotIn("<function=pick_and_place>", system)
+        self.assertNotIn("Prefer pick_and_place", system)
+        self.assertIn("<function=pick_object>", system)
+        self.assertIn("This turn choose only from " + ", ".join(t["function"]["name"] for t in active), system)
+        self.assertIn("<function=pick_and_place>", c.messages[0]["content"])
+        actions.loop.record("inspect_object", {}, None, progress=True)
+        resumed = context.for_prompt(c, actions.tools(TOOLS), paused=actions.paused)[0]["content"]
+        self.assertIn("<function=pick_and_place>", resumed)
+        self.assertIn("Prefer pick_and_place", resumed)
+        self.assertNotIn("motion", TOOLS[0]["function"]["parameters"]["properties"])
+
+    def test_examples_are_complete_and_accepted_by_object_tools(self):
+        prompt = card.system_prompt("managed")
+        calls = re.findall(r"<tool_call>\n(.*?)\n</tool_call>", prompt, re.S)
+        self.assertEqual(len(calls), prompt.count("<tool_call>"))
+        self.assertEqual(len(calls), prompt.count("</tool_call>"))
+        self.assertEqual(len(calls), prompt.count("<function="))
+        names = set()
+        for call in calls:
+            with self.subTest(call=call):
+                fn = re.fullmatch(r"<function=(\w+)>\n(.*)</function>", call, re.S)
+                self.assertIsNotNone(fn)
+                name, body = fn.groups()
+                fields = re.compile(r"<parameter=(\w+)>\n([^<>\n]+)\n</parameter>\n")
+                self.assertEqual(fields.sub("", body), "")
+                pairs = fields.findall(body)
+                self.assertEqual(len(pairs), len(dict(pairs)))
+                self.assertIn(name, ObjectTools.matching_names(dict(pairs)))
+                names.add(name)
+        self.assertTrue({"find_objects", "pick_and_place", "pick_object", "verify_grasp",
+                         "place_object", "recover"} <= names)
+
+    def test_distinct_python_and_object_interfaces(self):
+        prompt = " ".join(card.system_prompt("managed").split())
+        session = SimpleNamespace(manipulation=SimpleNamespace(carries={}), host=SimpleNamespace(_things=list))
+        actions = ManagedActions(session, None, {}, None)
+        tools = {item["function"]["name"]: item["function"]["parameters"] for item in actions.tools(TOOLS)}
+        for name in tools:
+            self.assertRegex(prompt, rf"\b{name}\b")
+        motions = tools["python"]["properties"]["motion"]["enum"]
+        self.assertCountEqual(re.findall(r"motion='(\w+)'", prompt), motions)
+        for field in tools["finish"]["required"]:
+            self.assertIn(field, prompt)
+        for phrase in ("grip is a keyword of robot.goto", "robot.gripper(arm, opening)", "alongside code",
+                       "action=home", "action=open"):
+            self.assertIn(phrase, prompt)
+        for invalid in ("robot.grip(", "robot.home(", "<function=robot>", "<function=goto>"):
+            self.assertNotIn(invalid, prompt)
+
+    def test_only_managed_task_card_routes_origin_through_recover(self):
+        session = RoboDojoSession(None, {})
+        session.first = parse_obs({"instruction": "Move the part and return."}, 0)
+        settings = SimpleNamespace(ladder=False, skills=False)
+        baseline = card.task_card(session.first, with_ladder=False, with_skill=False)
+        self.assertEqual(session.card(settings), baseline)
+        self.assertIn("robot.home()", baseline[0])
+        session.manipulation = object()
+        managed, used = session.card(settings)
+        self.assertEqual(used, baseline[1])
+        self.assertIn(session.first.instruction, managed)
+        self.assertIn("recover with arm and action=home", managed)
+        self.assertIn("empty arm", managed)
+        self.assertNotIn("robot.home", managed)
+
+    def test_interrupted_release_never_suggests_empty_hand_open(self):
+        arm = SimpleNamespace(at=(0., 0., .8), angles=(0., 0., 0.), gripper=0., goal=0., holding=False)
+        state = SimpleNamespace(arms={"left": arm}, step=0, step_limit=None)
+        host = SimpleNamespace(_state=lambda: state, _things=list, snap=SimpleNamespace(pictures_behind=0))
+        snapshot = dict(carries=[], failures=[])
+        session = SimpleNamespace(bench="robodojo", private_terminal_feedback=False, host=host,
+                                  manipulation=SimpleNamespace(context_state=lambda: snapshot))
+        ctx = RobotContext()
+        ctx.observe(1, session)
+        self.assertIn("recover with arm=left and action=open", ctx.render())
+        snapshot["carries"].append(dict(arm="left", status="uncertain", opening=True))
+        ctx.observe(2, session)
+        self.assertNotIn("action=open", ctx.render())
+        self.assertIn("release_here", ctx.render())
