@@ -69,7 +69,7 @@ class ContextManager:
         self.stats = {}
 
     def for_prompt(self, conversation: Conversation, tools=(), *, recovery="", paused=(),
-                   registered=None, remaining_turns=None, transfer_hint="") -> list[dict]:
+                   registered=None, remaining_turns=None, transfer_hint="", review_hint="") -> list[dict]:
         if registered is None and tools:
             registered = {t["function"]["name"] for t in tools}.union(paused)
         view = project(conversation, self.forgotten, self.dropped)
@@ -81,7 +81,7 @@ class ContextManager:
                      if remaining_turns is not None else "")
         state = "\n".join(t for t in (self.robot.render(), task_state, remaining) if t)
         system = view.messages[0]
-        priorities = "\n".join(t for t in (self.robot.tool_prompt, transfer_hint) if t)
+        priorities = review_hint or "\n".join(t for t in (self.robot.tool_prompt, transfer_hint) if t)
         instructions, guidance = _current_policy(system["content"], priorities, recovery, tools, paused)
         view.messages[0] = dict(system, content=instructions)
         limit = self.budget.input_limit

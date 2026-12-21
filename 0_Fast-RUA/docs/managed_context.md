@@ -56,11 +56,11 @@ flowchart TD
 | `pick_and_place(source_id, destination_id[, arm][, grasp_mode])` | 复测支承物，规划抓取，搬运、补偿和撤离 |
 | `pick_object(source_id[, arm][, destination_id][, grasp_mode])` | 抓取和抬升，返回实际使用的手臂 |
 | `verify_grasp(arm)` | 查看夹持估计和当前图像 |
-| `place_object(arm[, destination_id])` | 按偏移放置，可省略编号复用预先测量的目标 |
+| `place_object(arm[, destination_id])` | 有活动夹持记录时才提供。按偏移放置，可省略编号复用预先测量的目标 |
 | `verify_placement(destination_id)` | 查看图像并复测目标，稳定性由模型判断 |
 | `recover(arm, action[, confirm])` | `inspect` 检查手臂，`open` 张开空爪，`home` 让空手归位，`release_here` 在原地松手前需检查下方支承并传 `confirm=true` |
 | `python(code[, motion])` | 运行一个代码单元，默认可观察、计算、预检路径和调用高层工具。无特殊动作时省略 `motion` |
-| `finish(status, summary)` | 仅在无法继续改善时结束，填写 `no_budget`、`stuck` 或 `keep_partial`，并说明进展及遗留问题 |
+| `finish(status, summary)` | 确认操作完成后用 `complete`。无法继续时用 `no_budget`、`stuck` 或 `keep_partial`。说明已核验的工作及遗留问题 |
 
 `inspect_object`、`pick_object` 和 `pick_and_place` 省略 `arm` 时默认使用 `auto`，每次根据当前目标重新选臂。显式指定 `left` 或 `right` 时，执行层保留该选择，无法执行时返回原因。`verify_grasp`、`place_object` 和 `recover` 必须指定实际的左臂或右臂。Python 的 `robot.*` 方法仍按原签名传入明确的手臂名。
 
@@ -76,7 +76,20 @@ flowchart TD
 
 ### Python 直接运动的适用范围
 
-`robot.goto(..., dry_run=True)` 可预检路径。实际调用 `robot.goto` 或 `robot.gripper` 时，须在 `python` 工具中与 `code` 并列填写 `motion`。推或按用 `contact`，操作物体关节用 `articulation`，指定自由空间位置用 `free_space`。此声明仅对当前代码单元有效，由模型选择用途，仍受持物、抓空和路径检查约束。直接调用 `robot.home` 始终禁用。任务操作完成后，使用 `recover` 的 `action=home` 让移动过的空手归位。
+`robot.goto(..., dry_run=True)` 可预检路径。实际调用 `robot.goto` 或 `robot.gripper` 时，须在 `python` 工具中与 `code` 并列填写 `motion`。推或按用 `contact`，操作物体关节用 `articulation`，指定自由空间位置用 `free_space`。此声明仅对当前代码单元有效，由模型选择用途，仍受持物、抓空和路径检查约束。直接调用 `robot.home` 始终禁用。需要单臂归位或中途交棒时，可对空闲且已张开的手臂调用 `recover` 的 `action=home`。
+
+### 工作中避让与结束前归位
+
+[收尾条件解析](../harness/src/rua_harness/runtime/finish_requirements.py)只读取当局公开详细指令的说明段，区分最终归位、最终开爪、中途交棒和明确免归位。未知要求默认保留现场。策略不读取任务名称、评测器或下面的[逐项核对表](robodojo_finish_audit.md)。
+
+工作中的扫描和放置后退让用于减少遮挡。最新轮廓都在已放置位置附近、无已知遮挡或测量缺失时，执行层会提示模型检查遗漏与稳定性，保留继续操作的选择。模型负责确认物体状态和操作进度。工具清单会在没有活动夹持记录时隐藏 `place_object`，执行层也会挡住空手放置。
+
+有效的 `finish` 请求在评测连接关闭前交给[收尾管理器](../harness/src/rua_harness/runtime/completion.py)。达到回复轮次上限时，若本局确实移动过、连接仍有效且时间允许，也会检查一次最终姿态。不会在程序异常、连接断开或评测已结束后补发动作。
+
+1. 只有指令明确要求的开爪或归位动作才会执行。若没有这两项要求，保持当前姿态和夹持状态。
+2. 若有活动抓取、松爪中断、夹持不确定或读数异常，停止自动动作。若 `complete` 请求受阻，返回原因让模型处理。明确请求保留部分结果时，可以保持现场结束。
+3. 确认双手空闲后按需开爪，逐臂[预检并返回各自开局姿态](../harness/src/rua_harness/xpl/return_home.py)。检查桌面、已测障碍、另一臂和已知步数余量。每次移动后重新读取状态，按 5 毫米和 2° 的执行容差复核，已到位的手臂不重复移动。
+4. 查看 `events.jsonl` 中的 `final_open`、`final_return` 和 `final_posture`，以及 `result.json` 的 `final_posture`。其中 `posture_verified` 只表示姿态检查通过，`preserved` 表示按指令保留现场，`blocked` 记录阻止动作的原因，`episode_over` 表示评测器已终止本局。最终成绩以官方判定为准。
 
 `robot.goto` 控制指垫中心与姿态，`grip` 是它的开度参数。独立开合使用 `robot.gripper(arm, opening)`。两种开度都只接受 0 至 1 或 `open`、`close`。抓取方式由高层工具的 `grasp_mode` 指定。
 
@@ -110,7 +123,7 @@ flowchart TD
 
 没有活动抓取、当前可见至少两个物体且有独立候选时，工具清单优先列出搬运和抓取。模型依据任务决定是否搬运以及选择哪些编号。持物时优先列出夹持检查、放置和恢复。
 
-[ObservationWindow](../harness/src/rua_harness/runtime/decision_loop.py) 结合当前可见编号与操作进展判断是否反复观察。仅切换相机帧不会清空记录。确认支承已复测，或持续观察未发现新编号时，可短暂暂停 `measure_object` 和 `scan_scene`。反复斜拍时还可暂停 `inspect_object`。这项限制最多持续两次后续决策，保留 `find_objects`、`observe_scene` 和恢复工具。发现新编号、抓取、放置或恢复会重新计数。持物、检测到遮挡、可见编号不足两个或调用出错时，解除这项限制。
+[ObservationWindow](../harness/src/rua_harness/runtime/decision_loop.py) 结合当前可见编号与操作进展判断是否反复观察。仅切换相机帧不会清空测量记录。确认支承已复测，或持续观察未发现新编号时，可短暂暂停 `measure_object` 和 `scan_scene`。反复斜拍时还可暂停 `inspect_object`。若连续三次用 `observe_scene` 查看同一帧，则暂时隐藏该工具，换帧后恢复。限制最多持续两次后续决策，仍保留搜索、核验和恢复工具。发现新编号、抓取、放置或恢复会重新计数。持物、检测到遮挡、可见编号不足两个或调用出错时，解除这项限制。
 
 复查时可在 `events.jsonl` 中查看 `scene_refresh` 的触发原因、观测序号和三组编号。搜索或观察失败分别记录为 `refresh_search_failed`、`refresh_view_failed`。重复观察导致的临时暂停见 `decision.observation_pause`，所有生效的暂停条件合并后见 `decision.paused`。
 

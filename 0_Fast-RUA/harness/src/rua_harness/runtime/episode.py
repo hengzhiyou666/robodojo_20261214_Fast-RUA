@@ -176,6 +176,7 @@ class Episode:
         self.robot_calls: dict[str, int] = {}
         self.end = "unknown"
         self.finish: dict[str, str] | None = None
+        self._posture_checked_step = None
         self.errors: list[str] = []
         self.used: dict[str, Any] = {}
 
@@ -184,6 +185,13 @@ class Episode:
         try:
             self._setup()
             self._loop()
+            # Only a normal turn cap after actual motion can fall back to a
+            # final posture. Never move on startup, exceptions or transport loss.
+            if (self.actions and self.end == "turn_limit" and not self.session.over
+                    and (self.session.step or 0) > (self.session.first.step or 0)
+                    and self._posture_checked_step != self.session.step
+                    and self._agent_seconds() < self.s.budget_s and time.monotonic() < self.deadline):
+                self._final_posture("turn_limit")
         except Exception as exc:  # noqa: BLE001 - recorded; the scene is judged as it stands
             self.end = "error"
             self.errors.append(f"{type(exc).__name__}: {exc}")
@@ -284,6 +292,7 @@ class Episode:
                     self.tools = self.actions.tools(self.session.tools())
                     messages = self.context.for_prompt(self.conv, self.tools, recovery=self.actions.guidance,
                                                        transfer_hint=self.actions.transfer_hint,
+                                                       review_hint=self.actions.review_hint,
                                                        paused=self.actions.paused,
                                                        remaining_turns=s.max_turns - self.turns)
                 except ContextOverflow as exc:
@@ -415,10 +424,28 @@ class Episode:
             return self._cell(code)
         if name == "finish":
             status = str(args.get("status") or "")
+            if self.actions:
+                posture = self._final_posture(status)
+                if posture["status"] == "blocked" and status == "complete":
+                    # Give the model a chance to clear a load or an obstruction.
+                    # A deliberate partial stop is still allowed without dropping it.
+                    message = "NotExecuted: " + posture["reason"] + " Check the final state before retrying."
+                    self.actions.feedback(name, args, message, self.turns, self.session.step, False)
+                    if not self.session.over:
+                        self.context.robot.observe(self.turns, self.session)
+                    return message
             self.finish = {"status": status, "summary": str(args.get("summary") or "")}
             self.rec.event({"kind": "finish", **self.finish})
             return self.session.finished_text()
         return f"There is no tool named {name!r}; use python or finish."
+
+    def _final_posture(self, trigger):
+        before = self.session.step
+        record = self.actions.completion.run(trigger)
+        self._posture_checked_step = self.session.step
+        if before != self.session.step and not self.session.over:
+            self.rec.frames(f"posture{self.turns:03d}", self.session.frames())
+        return record
 
     def _managed_call(self, name, args):
         before = self.session.step
@@ -522,6 +549,7 @@ class Episode:
             "success": bool(v.get("success")), "progress": v.get("progress"),
             "step": v.get("step"), "step_limit": v.get("step_limit"), "verdict": v,
             "end": self.end, "finish": self.finish,
+            **({"final_posture": self.actions.completion.last} if self.actions else {}),
             "turns": self.turns, "cells": self.cells, "robot_calls": self.robot_calls,
             "tokens": self.tokens,
             "pictures": {"shown": len(self.conv.pictures) if self.conv else 0,

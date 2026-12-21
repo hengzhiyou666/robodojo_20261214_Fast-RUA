@@ -76,6 +76,25 @@ class TaskProgressTests(TestCase):
         self.assertNotIn(".9100", text)
         self.assertNotIn("destination_id=40", text)
 
+    def test_a_local_detail_view_or_partial_scan_cannot_replace_the_final_survey(self):
+        self.release(1, 2)
+        self.objects = [self.part(3, 0), self.part(4, .28)]
+        self.review.record_scan(self.host, [3, 4])
+        self.update("scan_scene")
+        self.assertFalse(self.progress.review_due)
+        self.snap.seq += 1
+        self.snap.step += 1
+        self.objects[0] = self.part(3, 0)
+        self.update("inspect_object")
+        self.assertEqual(self.progress.visible_ids, (3,))
+        self.assertFalse(self.progress.review_due)
+        self.review.record_scan(self.host, [3], complete=False)
+        self.update("scan_scene")
+        self.assertFalse(self.progress.review_due)
+        self.review.record_scan(self.host, [3])
+        self.update("scan_scene")
+        self.assertTrue(self.progress.review_due)
+
     def test_multiple_release_sites_stay_separate_from_unmoved_candidates(self):
         self.release(1, 2)
         self.objects = [self.part(9, 0)]

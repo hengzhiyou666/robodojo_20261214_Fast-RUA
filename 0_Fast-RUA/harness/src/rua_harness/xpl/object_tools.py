@@ -261,7 +261,8 @@ class ObjectTools:
             if action == "open":
                 self._dispatch("gripper", arm, "open")
             else:
-                self._dispatch("home", arm)
+                from .return_home import return_arm_home
+                return_arm_home(self.session, self.dispatch, arm)
         self._dispatch("look", ["head", f"{arm}_wrist"], tile=True)
         hand = self._dispatch("state").arms[arm]
         return dict(arm=arm, holding_estimate=hand.holding, opening=hand.gripper,

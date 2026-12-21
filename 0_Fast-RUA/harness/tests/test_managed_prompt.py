@@ -97,20 +97,48 @@ class ManagedPromptTests(unittest.TestCase):
         for invalid in ("robot.grip(", "robot.home(", "<function=robot>", "<function=goto>"):
             self.assertNotIn(invalid, prompt)
 
-    def test_only_managed_task_card_routes_origin_through_recover(self):
+    def test_managed_prompt_distinguishes_parking_placement_and_finishing(self):
+        prompt = " ".join(card.system_prompt("managed").split())
+        for phrase in ("parking pose is temporary", "Empty hands have no place_object tool",
+                       "keep holding it", "call finish with status=complete and a summary"):
+            self.assertIn(phrase, prompt)
+
+    def test_only_managed_task_card_uses_requested_final_posture(self):
         session = RoboDojoSession(None, {})
-        session.first = parse_obs({"instruction": "Move the part and return."}, 0)
+        session.first = parse_obs({"instruction": "Fully open both grippers and return both arms home."}, 0)
         settings = SimpleNamespace(ladder=False, skills=False)
         baseline = card.task_card(session.first, with_ladder=False, with_skill=False)
         self.assertEqual(session.card(settings), baseline)
         self.assertIn("robot.home()", baseline[0])
+        self.assertNotIn("status=complete", baseline[0])
         session.manipulation = object()
         managed, used = session.card(settings)
         self.assertEqual(used, baseline[1])
         self.assertIn(session.first.instruction, managed)
-        self.assertIn("recover with arm and action=home", managed)
-        self.assertIn("empty arm", managed)
+        self.assertIn("call finish with status=complete and summary", managed)
+        self.assertIn("fully open both grippers and return both arms to their initial poses", managed)
+        self.assertNotIn("action=home", managed)
         self.assertNotIn("robot.home", managed)
+
+    def test_hold_and_unspecified_endings_preserve_the_requested_grasp(self):
+        for instruction in ("Keep holding the item. Returning both arms home is not required.",
+                            "Lift the part."):
+            with self.subTest(instruction=instruction):
+                first = parse_obs({"instruction": instruction}, 0)
+                managed, _ = card.task_card(first, with_ladder=False, with_skill=False, managed=True)
+                self.assertIn("Preserve the requested final posture and any required grasp", managed)
+                self.assertNotIn("action=home", managed)
+                self.assertNotIn("The executor will", managed)
+                self.assertEqual("No final homing is required" in managed, "not required" in instruction)
+
+    def test_intermediate_handoff_and_final_open_only(self):
+        instruction = ("Return both arms home to hand over the turn. Leave both grippers fully open. "
+                       "Returning both arms home is not required after the final placement.")
+        first = parse_obs({"instruction": instruction}, 0)
+        managed, _ = card.task_card(first, with_ladder=False, with_skill=False, managed=True)
+        self.assertIn("For intermediate handoffs", managed)
+        self.assertIn("recover with arm and action=home", managed)
+        self.assertIn("The executor will fully open both grippers. No final homing is required.", managed)
 
     def test_interrupted_release_never_suggests_empty_hand_open(self):
         arm = SimpleNamespace(at=(0., 0., .8), angles=(0., 0., 0.), gripper=0., goal=0., holding=False)

@@ -18,6 +18,7 @@ from ..motion.chain import slide
 from ..motion.driver import display_angles
 from ..state import CAMERAS, Snapshot
 from ..world import ARMS, GRASP_REACH
+from .finish_requirements import finish_requirements
 
 ROOT = Path(__file__).resolve().parents[3]
 PROMPTS = ROOT / "prompts"
@@ -80,6 +81,27 @@ def skill(task: str | None) -> str | None:
     return path.read_text(encoding="utf-8").strip() if path.exists() else None
 
 
+def _finish_note(instruction: str | None) -> str:
+    requirements = finish_requirements(instruction)
+    notes = []
+    if requirements.handoff:
+        notes.append("For intermediate handoffs, open both empty grippers and use recover with arm and "
+                     "action=home for each moved, empty arm. Wait until the opponent has returned.")
+    actions = []
+    if requirements.open_grippers:
+        actions.append("fully open both grippers")
+    if requirements.home:
+        actions.append("return both arms to their initial poses")
+    if actions:
+        notes.append("After verifying the work with both hands empty, call finish with status=complete "
+                     "and summary. The executor will " + " and ".join(actions) + ".")
+    if requirements.explicit_no_home:
+        notes.append("No final homing is required.")
+    if not actions:
+        notes.append("Preserve the requested final posture and any required grasp.")
+    return " ".join(notes)
+
+
 def task_card(first: Snapshot, *, with_ladder: bool, with_skill: bool,
               managed: bool = False) -> tuple[str, dict]:
     """The card's text and what went into it (for the record)."""
@@ -92,8 +114,8 @@ def task_card(first: Snapshot, *, with_ladder: bool, with_skill: bool,
         lines.append(f"Step budget: {first.step_limit} steps for the whole episode "
                      f"(used so far: {first.step or 0}).")
     if managed:
-        lines.append('Start poses ("origin"). Finish the requested operations before returning to origin. '
-                     'Use recover with arm and action=home for each moved, empty arm.')
+        lines.append(_finish_note(first.instruction))
+        lines.append('Start poses ("origin")')
     else:
         lines.append("Start pose of each arm (the evaluator's \"origin\"; robot.home() returns to it):")
     for arm in ARMS:

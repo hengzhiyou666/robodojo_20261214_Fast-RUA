@@ -27,6 +27,23 @@ class ObservationTests(unittest.TestCase):
         self.assertFalse(self.read("find_objects", (2, 4, 5)))
         self.assertFalse(self.read("measure_object", (2, 4, 5)))
 
+    def test_same_picture_loop_pauses_only_the_duplicate_view(self):
+        for _ in range(2):
+            self.assertFalse(self.read("observe_scene", frame=329))
+        self.assertEqual(self.read("observe_scene", frame=329), {"observe_scene"})
+        self.assertEqual(self.read("find_objects", frame=329), {"observe_scene"})
+        self.assertFalse(self.read("find_objects", frame=329))
+        for _ in range(3):
+            self.read("observe_scene", frame=329)
+        self.assertIn("observe_scene", self.window.paused)
+        self.assertNotIn("observe_scene", self.read("inspect_object", frame=330))
+
+    def test_passive_view_stays_available_for_missing_objects_and_uncertain_scenes(self):
+        for state in (dict(visible=(1,)), dict(carrying=True), dict(occluded=True)):
+            with self.subTest(state=state):
+                for _ in range(5):
+                    self.assertNotIn("observe_scene", self.read("observe_scene", frame=5, **state))
+
     def test_recovery_never_depends_on_a_transfer(self):
         for state in (dict(occluded=True), dict(visible=(4,)), dict(carrying=True),
                       dict(error="lost"), dict(released=True)):

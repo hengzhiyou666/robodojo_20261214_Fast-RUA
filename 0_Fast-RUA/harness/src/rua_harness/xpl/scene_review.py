@@ -29,19 +29,22 @@ class SceneReview:
         self.release = None
         self.notice = None
         self.frame = None
+        self.survey_frame = None
         self.occlusion = None
         self.auto_views = 0
         self.scan_ids = None
 
     def searched(self, text):
         self.scan_ids = None
+        self.survey_frame = None
         self.queries = [text] + [query for query in self.queries if query != text][:3]
 
-    def record_scan(self, host, ids):
+    def record_scan(self, host, ids, *, complete=True):
         frame = (host.snap.seq, host.snap.step)
         if frame != self.frame or (self.occlusion and self.occlusion["object_id"] in ids):
             self.occlusion = None
         self.frame = frame
+        self.survey_frame = frame if complete and ids else None
         self.scan_ids = set(ids)
         self.notice = "scan_scene"
 
@@ -50,6 +53,7 @@ class SceneReview:
 
     def new_release(self, release):
         self.release = release
+        self.survey_frame = None
         self.occlusion = self.notice = None
         self.auto_views = 0
         self.scan_ids = None
@@ -111,13 +115,17 @@ class SceneReview:
     def _search(self, tools):
         # Search only classes the policy has selected in this episode.
         found = set()
+        complete = bool(self.queries)
         for query in self.queries.copy():
             try:
                 result = tools._find(query, remember=False, overlay=False)
+                if result["unmeasured"] or not result["objects"]:
+                    complete = False
                 found.update(o["object_id"] for o in result["objects"])
             except CallFailed as exc:
+                complete = False
                 tools.session.host.log(dict(kind="refresh_search_failed", error=exc.kind))
-        return found
+        return found, complete
 
     def _inspect(self, tools, requested, found):
         """One bounded, observation-only move. Never guess a manipulation target."""
@@ -162,7 +170,8 @@ class SceneReview:
         self.scan_ids = None
         self.notice = reason
         self.occlusion = None
-        found = self._search(tools)
+        self.survey_frame = None
+        found, complete = self._search(tools)
         if reason == "stalled measurements" and self.queries:
             before = host.snap.seq
             try:
@@ -170,12 +179,14 @@ class SceneReview:
             except CallFailed as exc:
                 host.log(dict(kind="refresh_view_failed", error=exc.kind))
             if host.snap.seq != before:
-                self._search(tools)
+                found, complete = self._search(tools)
         self.frame = (host.snap.seq, host.snap.step)
         inv = self.inventory(host)
         current = [o for o in host._things() if o.id in inv["visible_ids"]]
         try:
             tools._dispatch("look", "head", masks=current or None)
+            if complete and found and reason == "release":
+                self.survey_frame = self.frame
         except CallFailed as exc:
             host.log(dict(kind="refresh_view_failed", error=exc.kind))
         host.log(dict(kind="scene_refresh", seq=host.snap.seq, reason=reason, **inv))

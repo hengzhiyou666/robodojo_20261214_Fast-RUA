@@ -193,7 +193,7 @@ def scan_scene(tools, query=None):
             current[obj.id] = obj
     ids = sorted(current)
     tools._dispatch("look", "head", masks=[current[k] for k in ids] or None)
-    review.record_scan(host, ids)
+    review.record_scan(host, ids, complete=not errors and not missed and len(found) == len(ids))
     status = ("partial" if errors else "scanned") if ids else ("search_failed" if errors else "no_matches")
     report = dict(status=status, visible_ids=ids, objects=[found[k] for k in ids],
                   unmeasured=missed, search_errors=errors, **motion)

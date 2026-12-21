@@ -75,7 +75,7 @@ _TOOL_RULES = {
     "restricted": "Repeated grasp blocked. Use inspect_object, then pick_and_place or a different grasp.",
     "manual_load": "No saved offset. Use verify_grasp and observe_scene. Check the support before moving.",
     "uncertain": "Use verify_grasp and observe_scene before moving.",
-    "holding": "Use verify_grasp, then place_object on the same arm. Preserve the grasp until placement.",
+    "holding": "Use verify_grasp. Keep a required final grasp. Only use place_object for a requested placement.",
     "recovery": "Use recover with arm and action=inspect. Check the hand and support before moving.",
 }
 
@@ -143,9 +143,11 @@ def _manipulation_lines(snapshot, arms) -> list[str]:
                     destination = ""
         place = f"place_object('{arm}'{destination})"
         if status == "holding":
-            parts.append(f"Use verify_grasp('{arm}'), then {place}.")
+            parts.append(f"Use verify_grasp('{arm}'). Preserve a required final grasp. "
+                         f"For a requested placement only, use {place}.")
         else:
-            parts.append(f"Use observe_scene and verify_grasp('{arm}') first. If held, use {place}. "
+            parts.append(f"Use observe_scene and verify_grasp('{arm}') first. Keep a required final grasp. "
+                         f"Only if held and placement requested, use {place}. "
                          f"Only for a safe deliberate local release after inspection, use "
                          f"recover('{arm}', action='release_here', confirm=True).")
         lines.append(" ".join(parts))
@@ -271,6 +273,8 @@ class RobotContext:
             angles = ",".join(str(round(x)) for x in arm.angles)
             lines.append(f"{name} grasp={_xyz(arm.at)} pitch,yaw,roll={angles} "
                          f"opening={arm.gripper:.3f} holding estimate={arm.holding}")
+            if hasattr(arm, "home_dist_m") and hasattr(arm, "home_turn_deg"):
+                lines[-1] += f" from start={arm.home_dist_m:.3f}m/{arm.home_turn_deg:.1f}deg"
             if arm.holding is False and arm.goal <= .05 and name not in active:
                 lines.append(f"{name} empty and closed. Use recover with arm={name} and action=open "
                              "before wrist inspection.")

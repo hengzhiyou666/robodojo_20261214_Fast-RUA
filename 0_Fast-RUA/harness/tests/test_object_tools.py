@@ -6,7 +6,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -34,7 +34,7 @@ class ObjectToolTests(TestCase):
         self.things = [self.src, self.dst]
         self.snap = SimpleNamespace(seq=16, step=15)
         self.host = SimpleNamespace(snap=self.snap, _things=lambda: self.things)
-        self.session = SimpleNamespace(host=self.host, dispatch=Mock())
+        self.session = SimpleNamespace(host=self.host, dispatch=Mock(), manipulation=SimpleNamespace(carries={}))
         self.session.dispatch.side_effect = self.reply
         self.tools = ObjectTools(self.session)
         self.hand = SimpleNamespace(holding=False, gripper=1., home_dist_m=.1, home_turn_deg=2.)
@@ -189,8 +189,10 @@ class ObjectToolTests(TestCase):
                 self.call("recover", arm="left", action="home")
         self.assertNotIn("home", self.names())
         self.hand.holding = False
-        self.call("recover", arm="left", action="home")
-        self.assertEqual(self.names()[-4:], ["state", "home", "look", "state"])
+        with patch("rua_harness.xpl.return_home.return_arm_home") as planned:
+            self.call("recover", arm="left", action="home")
+        planned.assert_called_once_with(self.session, self.tools.dispatch, "left")
+        self.assertEqual(self.names()[-3:], ["state", "look", "state"])
         for value in (False, "false", 1, "yes"):
             with self.assertRaises(CallFailed):
                 self.call("recover", arm="left", action="release_here", confirm=value)

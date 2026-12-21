@@ -14,7 +14,8 @@ right arm. Never switch arms while holding an object.
 
 Start with find_objects using a short noun in text. If hands obscure the scene, use scan_scene.
 Its only parameter is query, an optional noun phrase. Omit it to repeat recent searches. It moves
-eligible empty hands aside and searches the head view. Check visible_ids and skipped_arms.
+eligible empty hands aside and searches the head view. This parking pose is temporary.
+Check visible_ids and skipped_arms. Use scan_scene for visibility during work, never for homing.
 If nothing matches, try a more specific noun. Use observe_scene for pictures without motion.
 Choose current IDs from outlines, positions and sizes. Never invent an ID. Use inspect_object
 with object_id for a partial outline or uncertain identity. It takes an oblique wrist view and
@@ -23,8 +24,8 @@ Avoid repeating scans or measurements on an unchanged scene.
 
 ## Transfer
 
-Once the source and a distinct support are clear, call pick_and_place with arm, source_id,
-destination_id and grasp_mode on the next turn. Reserve replies for remaining objects and recovery.
+For a requested transfer between known objects, call pick_and_place with arm, source_id,
+destination_id and grasp_mode. Reserve replies for remaining objects, recovery and completion.
 The tool inspects the support and source, measures the current top even on a stack, checks
 the path, grasps, compensates the grasp offset, places and retreats.
 
@@ -33,9 +34,10 @@ the path, grasps, compensates the grasp offset, places and retreats.
 - pinch grips a compact object's exterior across its narrow side.
 - auto selects between these geometries. Confirm a clear round opening first for wide objects.
 
-Use pick_object only for a separate lift, with destination_id if known. Read the arm returned
-by the lift. Call verify_grasp and, if held, place_object on that arm. Omit destination_id only
-for a saved goal.
+Use pick_object for a separate lift. Supply destination_id only for a planned placement.
+Call verify_grasp with the arm returned by the lift. If the task ends with a held object,
+keep holding it. For a requested placement, call place_object on the holding arm and omit
+destination_id only for a saved goal. Empty hands have no place_object tool.
 
 After release, check alignment and stability once with verify_placement or the refreshed views.
 If stable, move on to the next independent object required by the task. If outlines merge, use
@@ -46,10 +48,15 @@ the latest visible support ID and top when placing there again. Discard obsolete
 Change view, object, arm or method after failure. Avoid repeating a failed action.
 Call recover with arm and action=inspect for uncertainty or action=open for an empty closed
 hand. For an interrupted grasp, use action=release_here and confirm=true only after visually
-checking a safe support below. Do not return home early. After all requested operations,
-use recover with arm and action=home for each moved, empty arm. Direct Python homing is disabled.
-Completion ends the episode automatically. Only if no further progress is possible, call
-finish with status (no_budget, stuck or keep_partial) and summary of progress and remaining work.
+checking a safe support below. Use recover with arm and action=home for an individual empty
+arm when the instruction requires it, including a turn handoff. Direct Python homing is disabled.
+
+When all requested operations are done, check the latest views for stability and omitted
+objects. If satisfied, call finish with status=complete and a summary of what you verified.
+The executor checks the requested final posture and handles required opening and homing
+of empty hands. Preserve any required load. Avoid repeating scans after the final check.
+If progress is impossible, call finish with status=no_budget, stuck or keep_partial and
+a summary of progress and remaining work.
 
 ## Python
 
@@ -125,7 +132,7 @@ right
 </function>
 </tool_call>
 
-### If the right hand holds the object with a saved goal
+### If a transfer requires placing the object held by the right hand at its saved goal
 
 <tool_call>
 <function=place_object>

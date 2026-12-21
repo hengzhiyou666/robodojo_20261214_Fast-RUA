@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from rua_harness.kernel.host import CallFailed
 from rua_harness.runtime.episode import Episode, Settings
 from rua_harness.runtime.llm import Reply
 from rua_harness.xpl.bridge import Bridge
@@ -55,6 +56,99 @@ class EpisodeTests(unittest.TestCase):
         self.assertEqual(len(prompts), len(replies))
         return prompts, gripper
 
+    def _end_from_parking(self, status):
+        from dataclasses import replace
+        from math import radians
+        from rua_harness.motion.chain import arm_chain
+        from rua_harness.state import ArmReading
+
+        _, obs = self.bridge.latest()
+        # The generic test fixture puts both hands at the same point. Here
+        # use the two distinct X5 flanges at zero joints, facing along +Y.
+        for arm in ("left", "right"):
+            flange = arm_chain(arm).flange(np.zeros(6))
+            half = np.arctan2(flange[1, 0], flange[0, 0]) / 2
+            obs["state"][arm + "_ee_pose"] = [*flange[:3, 3], np.cos(half), 0., 0., np.sin(half)]
+        obs["instruction"] = "Fully open both grippers and return both arms to their initial poses."
+        self.ep.s.max_turns = 1
+        steps = []
+
+        def reading(arm, q):
+            return ArmReading(np.array(q), arm_chain(arm).flange(q), 1.)
+
+        def ask(messages, tools, **kwargs):
+            host = self.ep.session.host
+            parked = {arm: reading(arm, [radians(yaw), 0., .4, 0., 0., 0.])
+                      for arm, yaw in (("left", 35), ("right", -35))}
+            host.driver.command = {a: hand.joints.copy() for a, hand in parked.items()}
+            host.snap = host.driver.now = replace(host.snap, seq=2, step=1, arms=parked)
+
+            def advance(command):
+                steps.append(command)
+                arms = {a: reading(a, command[a + "_arm_joint_state"]) for a in parked}
+                host.snap = replace(host.snap, seq=host.snap.seq + 1, step=host.snap.step + 1, arms=arms)
+                return host.snap
+
+            host.act = advance
+            function = (dict(name="finish", arguments={"status": status, "summary": "Reviewed."})
+                        if status else dict(name="observe_scene", arguments={}))
+            return Reply("", [{"function": function}], "tool_calls", {})
+
+        with (patch("rua_harness.runtime.episode.Gateway") as gateway,
+              patch.object(Settings, "api_key", return_value="local"),
+              patch.object(self.bridge, "wait_verdict", return_value={"success": False})):
+            gateway.return_value.ask.side_effect = ask
+            gateway.return_value.lost_s = 0.
+            gateway.return_value.settings.return_value = {}
+            self.ep.run()
+        self.assertFalse(self.ep.errors, self.ep.errors)
+        result = json.loads((self.ep.rec.dir / "result.json").read_text())
+        self.assertFalse(result["success"])
+        self.assertEqual(result["end"], "finish" if status else "turn_limit")
+        posture = result["final_posture"]
+        self.assertEqual(posture["trigger"], status or "turn_limit")
+        self.assertEqual(posture["status"], "posture_verified", posture)
+        self.assertEqual(posture["returned"], ["left", "right"])
+        self.assertTrue(steps)
+        events = [json.loads(line)["kind"] for line in (self.ep.rec.dir / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(events.count("final_posture"), 1)
+        if status:
+            self.assertLess(events.index("final_posture"), events.index("finish"))
+
+    def test_complete_returns_both_parked_arms_before_finishing(self):
+        self._end_from_parking("complete")
+
+    def test_stuck_does_not_skip_requested_posture(self):
+        self._end_from_parking("stuck")
+
+    def test_return_when_decision_budget_runs_out(self):
+        self._end_from_parking(None)
+
+    def test_complete_rejection_allows_recovery_and_a_deliberate_stop(self):
+        _, obs = self.bridge.latest()
+        obs["instruction"] = "Fully open both grippers and return both arms home."
+        with patch("rua_harness.runtime.completion.CompletionManager._hands",
+                   side_effect=CallFailed("NotExecuted", "Uncertain grip.")):
+            prompts, gripper = self.scripted([
+                [("finish", {"status": "complete", "summary": "Reviewed."})],
+                [("finish", {"status": "keep_partial", "summary": "Hold position."})],
+            ])
+        self.assertIn("Uncertain grip.", json.dumps(prompts[1]))
+        self.assertEqual(self.ep.finish["status"], "keep_partial")
+        self.assertEqual(self.ep.actions.completion.last["status"], "blocked")
+        gripper.assert_not_called()
+
+    def test_explicit_hold_finish_never_moves_or_returns(self):
+        _, obs = self.bridge.latest()
+        obs["instruction"] = ("Finish with the target still held. "
+                              "Returning both arms to their initial poses is not required.")
+        with patch("rua_harness.runtime.completion.return_arm_home") as home:
+            _, gripper = self.scripted([[("finish", {"status": "complete", "summary": "Lift checked."})]])
+        gripper.assert_not_called()
+        home.assert_not_called()
+        self.assertEqual(self.ep.actions.completion.last["status"], "preserved")
+        self.assertEqual(self.ep.robot_calls, {})
+
     def test_unknown_open_requires_an_explicit_new_decision(self):
         prompts, gripper = self.scripted([
             [("robot", {"action": "open"})],
@@ -76,7 +170,8 @@ class EpisodeTests(unittest.TestCase):
         self.assertEqual([e["replies_left"] for e in events if e["kind"] == "context"], [4, 3, 2, 1])
         self.assertIn("replies left, including this one: 1", prompts[-1][-1]["content"])
         self.assertEqual(len(offered), len(prompts))
-        self.assertTrue(all(len(names) == 13 and "recover" in names and "robot" not in names for names in offered))
+        self.assertTrue(all(len(names) == 12 and "recover" in names and "robot" not in names
+                            and "place_object" not in names for names in offered))
 
     def test_invalid_batches_and_finish_never_execute(self):
         prompts, gripper = self.scripted([

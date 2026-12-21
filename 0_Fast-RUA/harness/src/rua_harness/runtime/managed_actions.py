@@ -8,6 +8,7 @@ from copy import deepcopy
 
 from ..kernel.host import CallFailed, Stop
 from ..xpl.object_tools import ObjectTools
+from .completion import CompletionManager
 from .context_manager import TaskProgressManager
 from .decision_loop import DecisionLoopDetector, ObservationWindow
 from .tool_feedback import correction
@@ -28,6 +29,7 @@ class ManagedActions:
         self.progress = context.progress if context is not None else TaskProgressManager()
         self.robot = context.robot if context is not None else None
         self._dispatch = dispatch
+        self.completion = CompletionManager(session, self._counted, event)
         # The worker and function calls share query history and ambiguous IDs.
         self.api = getattr(session, "object_tools", None)
         if isinstance(self.api, ObjectTools):
@@ -59,6 +61,8 @@ class ManagedActions:
 
     def worker_dispatch(self, name, args, kwargs):
         """Check actual worker requests, including aliases and saved Python functions."""
+        if name == "place" and not self.session.manipulation.carries:
+            raise CallFailed("NotExecuted", "No saved grasp to place. Review the scene and task.")
         if _WORKER_ACTION.get(name, name) in self.paused:
             raise CallFailed("NotExecuted", "Repeated decision paused. Use a different view or search.")
         if name == "home":
@@ -78,6 +82,8 @@ class ManagedActions:
     @property
     def paused(self):
         blocked = self.loop.blocked | self.observations.paused
+        if not self.session.manipulation.carries:
+            blocked.add("place_object")
         if self.loop.measure_paused:
             blocked.add("measure_object")
         return blocked
@@ -88,6 +94,8 @@ class ManagedActions:
         carries = self.session.manipulation.carries
         if carries:
             priority = {"verify_grasp", "place_object", "recover"}
+        elif self.review_due:
+            priority = {"verify_placement", "observe_scene", "finish"}
         elif self.transfer_ready:
             priority = {"pick_and_place", "pick_object"}
         elif self.loop.measure_paused:
@@ -98,19 +106,26 @@ class ManagedActions:
             priority = {"pick_and_place", "inspect_object", "pick_object"}
         else:
             priority = {"find_objects", "scan_scene", "observe_scene"}
-        actions = sorted(actions, key=lambda f: f["function"]["name"] not in priority)
         paused = self.paused
         extra = deepcopy(base)
         for item in extra:
             function = item["function"]
             function["parameters"]["additionalProperties"] = False
+            if function["name"] == "finish":
+                function["description"] = ("End after checking the work. The executor handles required "
+                                           "final opening and return only for empty hands.")
+                status = function["parameters"]["properties"]["status"]
+                status["enum"].insert(0, "complete")
+                status["description"] = ("Use complete after verifying all requested work. Use stuck, "
+                                         "no_budget or keep_partial if unable to continue.")
             if function["name"] == "python":
                 function["description"] = ("Persistent Python for observations, calculations and high-level "
                                            "operations. Prefer object tools for transfers. Use recover for home.")
                 function["parameters"]["properties"]["motion"] = {
                     "type": "string", "enum": list(_MOTIONS),
                     "description": "Only for special goto or gripper motions in this cell, e.g. pushing or joints."}
-        self.active_tools = [f for f in actions + extra if f["function"]["name"] not in paused]
+        available = [f for f in actions + extra if f["function"]["name"] not in paused]
+        self.active_tools = sorted(available, key=lambda f: f["function"]["name"] not in priority)
         return self.active_tools
 
     def argument_error(self, name, args):
@@ -141,6 +156,19 @@ class ManagedActions:
     def occluded(self):
         review = self.api.review
         return bool(review.occlusion and review.frame == (self.session.host.snap.seq, self.session.step))
+
+    @property
+    def review_due(self):
+        return (self.progress.review_due and not self.session.manipulation.carries
+                and not self.occluded and not self.completion.requirements.handoff)
+
+    @property
+    def review_hint(self):
+        if not self.review_due:
+            return ""
+        return ("No separate candidates measured. Check for omitted objects and unresolved work in the "
+                "latest views. If everything is stable and done, call <function=finish> with status=complete "
+                "and summary. If something is missing, search or change viewpoint.")
 
     @property
     def transfer_ready(self):
@@ -180,6 +208,8 @@ class ManagedActions:
 
     def run(self, name, args):
         try:
+            if name == "place_object" and not self.session.manipulation.carries:
+                raise CallFailed("NotExecuted", "No saved grasp to place. Review the scene and task.")
             if name == "measure_object" and self.loop.measure_paused:
                 raise CallFailed("NotExecuted", "Measurement paused on this frame. Use the refreshed IDs "
                                  "or inspect_object to change viewpoint.")
@@ -261,6 +291,7 @@ class ManagedActions:
             self.progress.update(name, args, error, self.session, review,
                                  missing=self.robot.missing_ids if self.robot is not None else ())
             self.observations.record(name, self.progress.visible_ids,
+                                     frame=self.session.host.snap.seq,
                                      carrying=bool(self.session.manipulation.carries), occluded=self.occluded,
                                      checked=self.progress.checked, error=error, released=reason == "release")
         self.event(dict(kind="decision", turn=turn, name=name, error=error, step=self.session.step,

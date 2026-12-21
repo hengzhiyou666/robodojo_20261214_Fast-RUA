@@ -63,6 +63,7 @@ class TaskProgressManager:
         self.support_id: int | None = None
         self.support_top: float | None = None
         self.checked = False
+        self.review_due = False
         self._candidates = ""
 
     def update(self, name, args, error, session, review, *, missing=()):
@@ -84,6 +85,10 @@ class TaskProgressManager:
                       if dist(o.center[:2], release.xy) <= max(o.size[:2]) / 2}
             occupied.update(nearby)
         self.remaining_ids = tuple(i for i in self.visible_ids if i not in occupied)
+        # Merged or overlapping outlines do not establish stability. Only cue
+        # the model to review the task when the last release is actually visible.
+        self.review_due = bool(nearby and not self.remaining_ids and not missing and not error
+                               and review.survey_frame == (session.host.snap.seq, session.host.snap.step))
         support = next(iter(nearby)) if len(nearby) == 1 and self._recent[-1].target else None
         if support != self.support_id:
             self.checked = False

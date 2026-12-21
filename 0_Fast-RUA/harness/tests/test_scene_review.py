@@ -4,6 +4,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 
 from rua_harness.robot.results import Thing
+from rua_harness.kernel.host import CallFailed
+from rua_harness.runtime.episode import TOOLS
 from rua_harness.runtime.managed_actions import ManagedActions
 
 
@@ -55,6 +57,41 @@ class SceneReviewTests(TestCase):
         self.assertIsNone(self.actions.feedback("observe_scene", {}, None, 5, 1, True))
         self.assertEqual([c[0] for c in self.calls], ['find', 'measure', 'measure', 'look'])
         self.assertEqual(self.calls[0][1], ('head', 'part'))
+
+    def test_empty_place_guard_and_live_worker_state(self):
+        def offered():
+            return {f["function"]["name"]: f["function"] for f in self.actions.tools(TOOLS)}
+
+        names = offered()
+        self.assertNotIn("place_object", names)
+        self.assertIn("No saved grasp", self.actions.run("place_object", {"arm": "left"})[1])
+        with self.assertRaisesRegex(CallFailed, "No saved grasp"):
+            self.actions.worker_dispatch("place", ("left",), {})
+        self.assertEqual(self.calls, [])
+        self.session.manipulation.carries["left"] = object()
+        self.assertIn("place_object", offered())
+        del self.session.manipulation.carries["left"]
+        self.assertNotIn("place_object", offered())
+        statuses = names["finish"]["parameters"]["properties"]["status"]["enum"]
+        self.assertEqual(statuses.count("complete"), 1)
+        self.assertNotIn("complete", TOOLS[1]["function"]["parameters"]["properties"]["status"]["enum"])
+
+    def test_overlapping_outlines_after_last_transfer_cue_review_without_ending(self):
+        self.things[0] = replace(self.things[0], id=4, center_xyz=(.11, .1, .84))
+        self.session.manipulation.last_release = dict(source=3, target=2, xy=(.1, .1), seq=2)
+        self.actions.feedback("place_object", {"arm": "right"}, None, 4, 0, False)
+        self.assertIsNone(self.actions.progress.support_id)
+        self.assertTrue(self.actions.review_due)
+        self.assertIn("status=complete", self.actions.review_hint)
+        offered = [s["function"]["name"] for s in self.actions.tools(TOOLS)]
+        self.assertIn("finish", offered[:3])
+        self.assertIn("find_objects", offered)
+        self.assertIsNone(self.actions.completion.last)
+        self.assertFalse(self.session.over)
+        self.things.append(replace(self.things[1], id=8, center_xyz=(.4, .1, .84)))
+        self.actions.feedback("find_objects", {"text": "part"}, None, 5, 1, True)
+        self.assertFalse(self.actions.review_due)
+        self.assertIn("pick_and_place", self.actions.transfer_hint)
 
     def test_new_ids_and_verified_support_pause_only_redundant_tools(self):
         self.things[1] = replace(self.things[1], id=7)

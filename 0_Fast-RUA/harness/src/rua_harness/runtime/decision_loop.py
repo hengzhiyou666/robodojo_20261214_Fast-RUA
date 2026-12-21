@@ -23,8 +23,8 @@ _READS = {"find_objects", "scan_scene", "inspect_object", "measure_object", "obs
 class ObservationWindow:
     """Bound repeated sensing across camera changes without forcing a motion.
 
-    A fresh frame alone does not reset this window. Keep passive viewing,
-    search and recovery available even during a cooldown.
+    A fresh frame alone does not reset the measurement window. Keep search,
+    verification and recovery available even during a cooldown.
     """
 
     def __init__(self):
@@ -32,9 +32,15 @@ class ObservationWindow:
         self.paused = set()
         self._cooldown = 0
         self._seen = set()
+        self._view_frame = None
+        self._views = 0
 
-    def record(self, name, visible, *, carrying, occluded, checked, error, released):
+    def record(self, name, visible, *, carrying, occluded, checked, error, released, frame=None):
         ids = set(visible)
+        if frame != self._view_frame:
+            self._view_frame = frame
+            self._views = 0
+            self.paused.discard("observe_scene")
         if released or carrying or name in {"pick_and_place", "pick_object", "place_object", "recover"}:
             self.recent.clear()
             self._seen.clear()
@@ -45,13 +51,27 @@ class ObservationWindow:
             self._seen.update(ids)
         if name in _READS:
             self.recent.append(name)
-        if new_info or carrying or occluded or len(ids) < 2 or error:
+        unavailable = carrying or occluded or len(ids) < 2 or error
+        if new_info or unavailable or released:
+            self._views = 0
             self._cooldown = 0
+        if frame is not None and name == "observe_scene" and not unavailable:
+            self._views += 1
+        else:
+            self._views = 0
+        # In simulation a passive view repeats the same pixels until a step.
+        # Break only the repeated call, without choosing a task action.
+        if self._views >= 3:
+            self._views = 0
+            self.paused.add("observe_scene")
+            self._cooldown = 2
+            self.recent.clear()
+            return
         if self._cooldown:
             self._cooldown -= 1
         if not self._cooldown:
             self.paused.clear()
-        if carrying or occluded or len(ids) < 2 or error or self._cooldown:
+        if unavailable or self._cooldown:
             return
         if checked and name == "verify_placement":
             # A successful verification has already remeasured the support.
