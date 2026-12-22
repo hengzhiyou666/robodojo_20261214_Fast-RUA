@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from math import dist, isfinite
 from numbers import Real
 
+from .object_memory import ObjectMemory
+
 
 def _id(value):
     if isinstance(value, str) and len(value) <= 12 and value.isascii() and value.isdecimal():
@@ -57,6 +59,7 @@ class TaskProgressManager:
     """
 
     def __init__(self):
+        self.memory = ObjectMemory()
         self._recent: deque[_Release] = deque(maxlen=4)
         self.visible_ids: tuple[int, ...] = ()
         self.remaining_ids: tuple[int, ...] = ()
@@ -70,11 +73,21 @@ class TaskProgressManager:
         """Read public host state after scene refresh, even if retreat subsequently failed."""
         manipulation = getattr(session, "manipulation", None)
         event = _Release.read(getattr(manipulation, "last_release", None))
-        if event and (not self._recent or self._recent[-1] != event):
+        released = event if event and (not self._recent or self._recent[-1] != event) else None
+        if released:
             self._recent.append(event)
             self.checked = False
 
         current = _current_objects(getattr(session, "host", None), review, manipulation, missing)
+        verified = (_id(args.get("destination_id")) if name == "verify_placement" and not error
+                    and isinstance(args, dict) else None)
+        self.memory.update(current, released, verified=verified,
+                           repair=bool(verified and str(args.get("needs_correction")).lower() == "true"),
+                           survey=not error and (name == "find_objects" or review.survey_frame ==
+                                                 (session.host.snap.seq, session.host.snap.step)),
+                           carrying=bool(getattr(manipulation, "carries", None)),
+                           failed=bool(error and name in ("inspect_object", "pick_object", "pick_and_place")
+                                       and not error.startswith(("Invalid arguments:", "Invalid call:"))))
         self.visible_ids = tuple(sorted(current))
         # Never infer a support from an old target number or the nearest
         # unrelated object. Multiple overlapping outlines remain ambiguous.
@@ -90,12 +103,17 @@ class TaskProgressManager:
         self.review_due = bool(nearby and not self.remaining_ids and not missing and not error
                                and review.survey_frame == (session.host.snap.seq, session.host.snap.step))
         support = next(iter(nearby)) if len(nearby) == 1 and self._recent[-1].target else None
+        if self.memory.active:
+            support = self.memory.destination
+            self.remaining_ids = self.memory.sources
+            self.review_due = self.review_due and not self.memory.pending and support is not None
+        elif self.memory.repair:
+            self.review_due = False
         if support != self.support_id:
             self.checked = False
         self.support_id = support
         self.support_top = current[support].top if support else None
-        if (name == "verify_placement" and not error and support is not None
-                and isinstance(args, dict) and _id(args.get("destination_id")) == support):
+        if verified is not None and verified == support:
             self.checked = True
 
         candidates = []
@@ -123,4 +141,6 @@ class TaskProgressManager:
                 lines.append("No unique current support at the last release site.")
         if self._candidates:
             lines.append(f"Separate visible candidates {self._candidates}.")
+        if memory := self.memory.render():
+            lines.append(memory)
         return "\n".join(lines)

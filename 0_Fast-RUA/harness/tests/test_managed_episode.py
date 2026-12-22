@@ -56,7 +56,7 @@ class EpisodeTests(unittest.TestCase):
         self.assertEqual(len(prompts), len(replies))
         return prompts, gripper
 
-    def _end_from_parking(self, status):
+    def _end_from_parking(self, status, *, stalled=False):
         from dataclasses import replace
         from math import radians
         from rua_harness.motion.chain import arm_chain
@@ -70,7 +70,7 @@ class EpisodeTests(unittest.TestCase):
             half = np.arctan2(flange[1, 0], flange[0, 0]) / 2
             obs["state"][arm + "_ee_pose"] = [*flange[:3, 3], np.cos(half), 0., 0., np.sin(half)]
         obs["instruction"] = "Fully open both grippers and return both arms to their initial poses."
-        self.ep.s.max_turns = 1
+        self.ep.s.max_turns = 2 if stalled else 1
         steps = []
 
         def reading(arm, q):
@@ -94,7 +94,10 @@ class EpisodeTests(unittest.TestCase):
                         if status else dict(name="observe_scene", arguments={}))
             return Reply("", [{"function": function}], "tool_calls", {})
 
-        with (patch("rua_harness.runtime.episode.Gateway") as gateway,
+        from unittest.mock import PropertyMock
+        with (patch("rua_harness.runtime.managed_actions.ManagedActions.stalled",
+                    new_callable=PropertyMock, side_effect=[False, stalled]),
+              patch("rua_harness.runtime.episode.Gateway") as gateway,
               patch.object(Settings, "api_key", return_value="local"),
               patch.object(self.bridge, "wait_verdict", return_value={"success": False})):
             gateway.return_value.ask.side_effect = ask
@@ -104,9 +107,12 @@ class EpisodeTests(unittest.TestCase):
         self.assertFalse(self.ep.errors, self.ep.errors)
         result = json.loads((self.ep.rec.dir / "result.json").read_text())
         self.assertFalse(result["success"])
-        self.assertEqual(result["end"], "finish" if status else "turn_limit")
+        fallback = "no_progress" if stalled else "turn_limit"
+        self.assertEqual(result["end"], "finish" if status else fallback)
+        if stalled:
+            self.assertEqual(result["finish"]["status"], "keep_partial")
         posture = result["final_posture"]
-        self.assertEqual(posture["trigger"], status or "turn_limit")
+        self.assertEqual(posture["trigger"], status or fallback)
         self.assertEqual(posture["status"], "posture_verified", posture)
         self.assertEqual(posture["returned"], ["left", "right"])
         self.assertTrue(steps)
@@ -123,6 +129,9 @@ class EpisodeTests(unittest.TestCase):
 
     def test_return_when_decision_budget_runs_out(self):
         self._end_from_parking(None)
+
+    def test_empty_arms_return_on_semantic_stall_before_turn_limit(self):
+        self._end_from_parking(None, stalled=True)
 
     def test_complete_rejection_allows_recovery_and_a_deliberate_stop(self):
         _, obs = self.bridge.latest()

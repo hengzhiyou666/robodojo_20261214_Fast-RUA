@@ -280,6 +280,14 @@ class Episode:
             if self._agent_seconds() >= s.budget_s or time.monotonic() >= self.deadline:
                 self.end = "time_limit"
                 return
+            if self.actions and self.actions.stalled:
+                # No hidden evaluator budget. End an unproductive cycle while
+                # the bridge is still live. Completion rechecks both hands.
+                self._final_posture("no_progress")
+                self.finish = {"status": "keep_partial", "summary": "No new transfer evidence. Work unverified."}
+                self.rec.event({"kind": "finish", **self.finish})
+                self.end = "no_progress"
+                return
             if self.context is None:
                 dropped = self.conv.trim()
                 if dropped:

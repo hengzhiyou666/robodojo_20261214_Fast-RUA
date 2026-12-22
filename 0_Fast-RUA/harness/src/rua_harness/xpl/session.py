@@ -6,6 +6,7 @@ The robot calls are answered by :class:`rua_harness.robot.host.RobotHost`; the t
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -49,12 +50,13 @@ class RoboDojoSession(Session):
         if settings.managed_context:
             from .manipulation import Manipulation
             from .object_tools import ObjectTools
-            from .oblique import overhead_inspection
+            from .oblique import overhead_inspection, recover_wrist_view
             if first.head_depth is not None or not first.instruction.strip() or first.info.get("task_name"):
                 raise ValueError("Managed mode requires a filtered RGB observation and official description")
             self.manipulation = Manipulation(self.host)
             self.object_tools = ObjectTools(self)
             self.host.driver.hover_guard = overhead_inspection
+            self.host.recover_wrist_view = partial(recover_wrist_view, self)
             self.proxy = "rua_harness.xpl.managed_proxy"
 
     def prompt_folder(self) -> str:

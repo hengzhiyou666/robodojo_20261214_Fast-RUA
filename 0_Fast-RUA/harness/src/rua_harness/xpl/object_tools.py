@@ -30,6 +30,8 @@ _FIELDS = {
                                   "Use pinch for compact objects."},
     "action": {"type": "string", "enum": ["inspect", "open", "home", "release_here"]},
     "confirm": {"type": "boolean", "default": False},
+    "needs_correction": {"type": "boolean", "default": False,
+                         "description": "Only after observing a failed placement. Reopen the group for repair."},
 }
 
 
@@ -67,7 +69,7 @@ _FUNCTIONS = [
     _function("place_object", "Place an active grasp. Omit destination_id to reuse its measured goal.",
               ("arm",), ("destination_id",)),
     _function("verify_placement", "Inspect the target after placement and remeasure its visible top.",
-              ("destination_id",)),
+              ("destination_id",), ("needs_correction",)),
     _function("recover", "Inspect a hand, open an empty gripper after a miss, or return a free arm home. "
               "For an interrupted grasp, "
               "release_here requires a safe support below, visual inspection and confirm=true.",
@@ -223,7 +225,7 @@ class ObjectTools:
         return scan_scene(self, query)
 
     def _run(self, name, *, arm=None, object_id=None, source_id=None, destination_id=None,
-             grasp_mode="auto", text=None, query=None, action=None, confirm=False):
+             grasp_mode="auto", text=None, query=None, action=None, confirm=False, needs_correction=False):
         if name == "find_objects":
             return self._find(text)
         if name == "scan_scene":
@@ -242,6 +244,7 @@ class ObjectTools:
         if name == "verify_placement":
             self._dispatch("look", "all", tile=True)
             return dict(support=_describe(self._object(destination_id, refresh=True)),
+                        needs_correction=needs_correction,
                         status="Inspect the views for alignment and stability. Height alone is insufficient.")
         if name in ("pick_object", "pick_and_place", "place_object"):
             destination = self._object(destination_id) if destination_id is not None else None

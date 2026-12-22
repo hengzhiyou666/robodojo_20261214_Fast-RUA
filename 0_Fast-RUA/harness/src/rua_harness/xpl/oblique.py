@@ -1,13 +1,19 @@
 """Close RGB inspection for the X5. All viewing angles are relative to vertical."""
 from __future__ import annotations
 
+from dataclasses import replace
 from math import atan2, degrees, dist, hypot
 
 import numpy as np
 
 from ..geometry import homogeneous
+from ..kernel.host import CallFailed
+from ..motion.driver import Driver, SETTLE_ACTIONS
 from ..motion.pose import rotation_of
+from ..state import ArmReading
 from ..vision.cameras import Camera, HEIGHT, WRIST_FOCAL, WRIST_MOUNT, wrist_pose
+from .return_home import at_home, check_empty_hand_path, return_arm_home
+from .scene_review import _free
 
 
 def _wrist(arm, rig, at, angles):
@@ -83,33 +89,90 @@ def _poses(rig, arm, target, view_index=0):
             yield tuple(map(float, point)), angles
 
 
-def observe(host, target, arm, *, view_index=0):
-    """Move once to a verified side view. Never fall back to a vertical view."""
-    if arm not in host.rig.arms:
-        raise ValueError("Unknown arm.")
-    state = host.dispatch("state", (), {})[arm]
-    if state.holding or state.goal <= .05:
-        raise ValueError("Use an empty, open hand for a new observation.")
-    name = f"{arm}_wrist"
+def _view_plan(host, target, arm, view_index, *, preview=None):
+    """Dry-run candidates in preference order, optionally from a hypothetical pose."""
     head = host.cameras_now(["head"])["head"]
+    driver = preview if preview is not None else getattr(host, "driver", None)
+    solids = host._solids() if hasattr(host, "_solids") else []
+    out_of_steps = False
     for xyz, angles in _poses(host.rig, arm, target, view_index):
         if not view_geometry(_wrist(arm, host.rig, xyz, angles), head, target):
             continue
-        opts = dict(pitch=angles[0], yaw=angles[1], roll=angles[2], grip="open")
-        check = host.dispatch("goto", (arm, xyz), dict(opts, dry_run=True))
-        if not check.reached or dist(check.at, xyz) >= .01:
+        opts = dict(pitch=angles[0], yaw=angles[1], roll=angles[2], grip="open",
+                    path="line", check_hand_clearance=True)
+        if preview is None:
+            check = host.dispatch("goto", (arm, xyz), dict(opts, dry_run=True))
+        else:
+            check = preview.goto(arm, xyz, things=solids, dry_run=True, **opts)
+        # A reachable pose may still carry a collision or inter-arm warning.
+        if not check.reached or getattr(check, "notes", None) or dist(check.at, xyz) >= .01:
             continue
         if not view_geometry(_wrist(arm, host.rig, check.at, check.angles), head, target):
             continue
-        move = host.dispatch("goto", (arm, xyz), opts)
-        if move.blocked or dist(move.at, xyz) > .015:
-            raise ValueError("Wrist view stopped short. Inspect the scene before retrying.")
-        cameras = host.cameras_now([name, "head"])
-        wrist, head = cameras[name], cameras["head"]
-        metrics = view_geometry(wrist, head, target)
-        if not metrics:
-            raise ValueError("The measured wrist view is not a clear side view. Reposition before using it.")
-        host.log(dict(kind="wrist_view", arm=arm, seq=host.snap.seq, **metrics))
-        host.dispatch("look", ([name, "head"],), {"tile": True, "note": "oblique wrist and head"})
-        return wrist, head, metrics
-    raise ValueError("No reachable oblique wrist view. Try the other arm or a clear waypoint.")
+        # The general driver allows contact near a grasp goal. Inspection
+        # requires a clear endpoint as well, including same-label objects.
+        if solids:
+            try:
+                goal = homogeneous(rotation_of(*check.angles), check.at)
+                check_empty_hand_path(driver, solids, arm, goal)
+            except CallFailed:
+                continue
+        if getattr(check, "steps_left", None) is not None and check.steps - 2 + SETTLE_ACTIONS >= check.steps_left:
+            out_of_steps = True
+            continue
+        return xyz, opts
+    if out_of_steps:
+        raise ValueError("Insufficient steps for a controlled wrist inspection.")
+    return None
+
+
+def recover_wrist_view(session, target, arm, view_index):
+    """Consider one checked intermediate pose with both hands confirmed free."""
+    host = session.host
+    hands = host.dispatch("state", (), {}).arms
+    if (session.manipulation.carries or not all(_free(hands.get(a)) for a in host.rig.arms)
+            or at_home(hands[arm])):
+        return False
+    # Do not spend actions returning if even the ideal starting configuration
+    # has no viable continuation. Keep the other arm at its measured pose.
+    driver = host.driver
+    q = driver.start_q[arm]
+    home = ArmReading(q, driver.chains[arm].flange(q), host.snap.arms[arm].gripper)
+    snap = replace(host.snap, arms={**host.snap.arms, arm: home})
+    preview = Driver(None, snap, speed=driver.speed, rig=host.rig)
+    preview.hover_guard = driver.hover_guard
+    preview.closes = driver.closes.copy()
+    if _view_plan(host, target, arm, view_index, preview=preview) is None:
+        return False
+    host.log(dict(kind="wrist_view_recovery", arm=arm, seq=host.snap.seq, via="home"))
+    return_arm_home(session, session.dispatch, arm)
+    return True
+
+
+def observe(host, target, arm, *, view_index=0):
+    """Reach a verified side view with at most one managed route recovery."""
+    if arm not in host.rig.arms:
+        raise ValueError("Unknown arm.")
+    state = host.dispatch("state", (), {})[arm]
+    if state.holding is not False or state.goal <= .05:
+        raise ValueError("Use an empty, open hand for a new observation.")
+    plan = _view_plan(host, target, arm, view_index)
+    recover = getattr(host, "recover_wrist_view", None)
+    if plan is None and recover and recover(target, arm, view_index):
+        # Measured joints and the camera pose may differ from the preview.
+        plan = _view_plan(host, target, arm, view_index)
+    if plan is None:
+        raise ValueError("No reachable oblique wrist view. Try the other arm or a clear waypoint.")
+    xyz, opts = plan
+    move = host.dispatch("goto", (arm, xyz), opts)
+    if move.blocked or dist(move.at, xyz) > .015:
+        raise ValueError("Wrist view stopped short. Inspect the scene before retrying.")
+    name = f"{arm}_wrist"
+    cameras = host.cameras_now([name, "head"])
+    wrist, head = cameras[name], cameras["head"]
+    metrics = view_geometry(wrist, head, target)
+    if not metrics:
+        raise ValueError("The measured wrist view is not a clear side view. Reposition before using it.")
+    host.log(dict(kind="wrist_view", arm=arm, seq=host.snap.seq, **metrics))
+    host.dispatch("look", ([name, "head"],), {"tile": True, "note": "oblique wrist and head"})
+    return wrist, head, metrics

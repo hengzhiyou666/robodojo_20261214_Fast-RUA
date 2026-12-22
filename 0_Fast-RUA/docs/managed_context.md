@@ -57,7 +57,7 @@ flowchart TD
 | `pick_object(source_id[, arm][, destination_id][, grasp_mode])` | 抓取和抬升，返回实际使用的手臂 |
 | `verify_grasp(arm)` | 查看夹持估计和当前图像 |
 | `place_object(arm[, destination_id])` | 有活动夹持记录时才提供。按偏移放置，可省略编号复用预先测量的目标 |
-| `verify_placement(destination_id)` | 查看图像并复测目标，稳定性由模型判断 |
+| `verify_placement(destination_id[, needs_correction])` | 查看图像并复测目标，稳定性由模型判断。仅在当轮提供该选项且已看到放置失败时传 `needs_correction=true` |
 | `recover(arm, action[, confirm])` | `inspect` 检查手臂，`open` 张开空爪，`home` 让空手归位，`release_here` 在原地松手前需检查下方支承并传 `confirm=true` |
 | `python(code[, motion])` | 运行一个代码单元，默认可观察、计算、预检路径和调用高层工具。无特殊动作时省略 `motion` |
 | `finish(status, summary)` | 确认操作完成后用 `complete`。无法继续时用 `no_budget`、`stuck` 或 `keep_partial`。说明已核验的工作及遗留问题 |
@@ -111,7 +111,7 @@ flowchart TD
 
 [TaskProgressManager](../harness/src/rua_harness/runtime/context_manager/task_progress.py) 保留本局最近四次确认松爪的记录。即使后续撤离中断，已发生的释放仍会记录。历史编号只用于回顾，下一步依据当前测量。
 
-- 最近一次放置有支承编号且释放位置附近只看到一个明确轮廓时，列出该轮廓的当前 `destination_id` 和顶部高度。轮廓合并后编号可能变化。没有唯一匹配时不猜测支承。
+- 通常，最近一次放置有支承编号且释放位置附近只看到一个明确轮廓时，列出该轮廓的当前 `destination_id` 和顶部高度。轮廓合并后编号可能变化。单组任务还会核对已选支承与当前轮廓的对应关系。
 - 对当前支承成功调用 `verify_placement` 后标记为已复测。松爪、位置接近和复测都不能证明物体已经稳定，还需结合画面判断。
 - 另列出最近各释放位置之外的独立可见物体及左右方位。模型根据任务判断哪些还需处理。过期、被夹持、身份不明的物体不列为候选。
 
@@ -119,19 +119,36 @@ flowchart TD
 
 刷新后暂停该帧的 `measure_object`。观测序号变化会解除这一限制。其余暂停条件独立生效。
 
+### 单组任务如何记住剩余物体
+
+当公开指令明确要求把物体合成同一摞或同一组时，[ObjectMemory](../harness/src/rua_harness/runtime/context_manager/object_memory.py) 根据本局测得的水平位置和尺寸关联跨帧观测。内部跟踪记录与工具使用的当帧编号分开。释放后先记录预期组合，再检查现场。轮廓重叠、编号相同或成功松爪都不能单独证明堆叠稳定。普通搬移、拆分和多组任务保留原有选择方式。
+
+| 观察到的情况 | 当轮可做的操作 |
+|---|---|
+| 放置区出现多个轮廓 | 这些轮廓不再作为独立抓取源。支承不明确时用 `verify_placement` 复测所选轮廓 |
+| 还有独立物体 | `pick_object` 和 `pick_and_place` 都要传当轮允许的源和支承编号。唯一源明显偏向一侧时，优先提供 `auto` 和同侧手臂 |
+| 路径失败或腕部局部画面缺少目标 | 保留待搬运物体。可换臂重试。缺少可用的源或支承时暂停抓取，用 `find_objects` 重新识别 |
+| 画面显示放置偏移，需要调整 | 对当前支承调用 `verify_placement` 并传 `needs_correction=true`，复测成功后重新选择操作对象 |
+
+执行层会在运动前再次核对工具参数。单组限制生效或刚释放还未刷新时，抓放、腕部移动和开合要走当轮列出的物体工具，不能通过 Python 中保存的旧对象继续操作。已知还有独立物体时，局部画面中只看见支承也不能申报 `complete`。
+
 ### 避免反复观察
 
 没有活动抓取、当前可见至少两个物体且有独立候选时，工具清单优先列出搬运和抓取。模型依据任务决定是否搬运以及选择哪些编号。持物时优先列出夹持检查、放置和恢复。
 
 [ObservationWindow](../harness/src/rua_harness/runtime/decision_loop.py) 结合当前可见编号与操作进展判断是否反复观察。仅切换相机帧不会清空测量记录。确认支承已复测，或持续观察未发现新编号时，可短暂暂停 `measure_object` 和 `scan_scene`。反复斜拍时还可暂停 `inspect_object`。若连续三次用 `observe_scene` 查看同一帧，则暂时隐藏该工具，换帧后恢复。限制最多持续两次后续决策，仍保留搜索、核验和恢复工具。发现新编号、抓取、放置或恢复会重新计数。持物、检测到遮挡、可见编号不足两个或调用出错时，解除这项限制。
 
-复查时可在 `events.jsonl` 中查看 `scene_refresh` 的触发原因、观测序号和三组编号。搜索或观察失败分别记录为 `refresh_search_failed`、`refresh_view_failed`。重复观察导致的临时暂停见 `decision.observation_pause`，所有生效的暂停条件合并后见 `decision.paused`。
+单组搬运期间，[ProgressGuard](../harness/src/rua_harness/runtime/context_manager/progress_guard.py) 跨工具检查是否出现新物体、首次复查结果或抓放状态变化。仅换帧、移动手腕、反复看见同一物体不会重置计数。连续 3 次无进展会提示换策略，从第 4 次起可临时限制重复观察。持续 12 次无进展、无活动夹持且无需交棒时，执行层调用收尾检查，以 `keep_partial` 结束决策，记录 `no_progress`。这些次数按决策计，与评测器的动作步数分开。
+
+复查时可在 `events.jsonl` 中查看 `scene_refresh` 的触发原因、观测序号和三组编号。`group_progress` 记录可选源、支承轮廓、选定目标、复查状态、剩余工作和连续无进展次数。搜索或观察失败分别记录为 `refresh_search_failed`、`refresh_view_failed`。重复观察导致的临时暂停见 `decision.observation_pause`，暂停的工具名见 `decision.paused`。针对特定物体和手臂的拒绝原因见 `decision.error`。
 
 ## 腕部侧上方观察
 
-新模式下可以调用 `robot.side_view(arm, obj)` 单独观察。传入空闲手臂和当前测量对象或 Mask。工具移动后附上腕部与头部图像，返回镜头角度、水平偏移及两路视线夹角。随后用 `robot.measure(obj)` 更新原先的 Thing。普通测量的观察建议和 `robot.rim_pick` 共用这一策略。抓取工具会自行复测，无需提前调用一次侧拍。
+模型可用 `inspect_object` 单独观察。允许 Python 运动时也可调用 `robot.side_view(arm, obj)`，传入空闲手臂和当前测量对象或 Mask。工具移动后附上腕部与头部图像，返回镜头角度、水平偏移及两路视线夹角。随后用 `robot.measure(obj)` 更新原先的 Thing。普通测量的观察建议和 `robot.rim_pick` 共用这一策略。抓取工具会自行复测，无需提前调用一次侧拍。
 
 [斜视规划](../harness/src/rua_harness/xpl/oblique.py) 从目标上沿反推相机与夹爪位置。X5 在 roll 为 0° 时，夹爪 pitch 为 60° 会让腕部镜头竖直向下。规划优先让镜头偏离竖直方向 35°，按目标尺寸调节距离，并尝试左右不同方位。35° 不可达时依次尝试 45°、30°。观察角度和实际夹取倾角分别计算。镜头光轴与镜头到目标的连线都要偏离竖直方向 25° 至 50°，镜头的水平偏移至少为估测半径加 15 毫米。检查两路视线夹角与上沿在画面中的余量。没有可达侧位就停止，不退回正上方。移动后按该帧对应的相机位姿复核。
+
+直达斜拍位的路径都不可用时，若双手确认空闲、无活动抓取且所选臂尚未归位，规划器会先预测该臂从开局姿态能否到达原目标的斜拍位。若有可行候选，再检查并执行该臂的归位路径。到位后按实际关节状态重新预检斜拍，遇到碰撞警告或没有可行候选就停止。每次观察最多尝试一次这种中途归位。`wrist_view_recovery` 记录尝试，实际拍摄角度见 `wrist_view`。中途归位不会替代任务结束时的双臂检查。
 
 单独调用 `goto` 时，对当前步骤已测量的对象另有一道保护。空手张开、镜头位于物体投影内且高出顶部至少 15 厘米、光轴和目标视线都接近竖直时，拒绝悬停并提示使用 `side_view`。此检查针对观察终点。低位接近、搬运、接触和未测量的物体不在此判断范围内。
 
@@ -202,6 +219,8 @@ flowchart TD
 未配置时跳过模型。掩码失效、桌面不足、留出区域的高度误差中位数超过一块指垫长度、依赖缺失或超时时记录 `unavailable`，回到独立几何规划，不用空背景代替本次观测。几何检查始终生效。日志 `rim_graspgenx` 中的 `estimated_points` 和 `background_points` 是实际输入点数，`table_only_rejected` 是背景无占用但净空不够的数量。仅 `status=scored` 表示有匹配投票。最终规划的净空和有效深度见 `rim_plan`，闭爪前实测估算值见 `rim_contact`。
 
 ## 复核与评测边界
+
+合成测试覆盖[换帧重识别、工具限制与纠错](../harness/tests/test_group_transfers.py)、[跨工具无进展检测](../harness/tests/test_progress_guard.py)和[斜拍路径恢复](../harness/tests/test_wrist_recovery.py)。这些测试无需模型或仿真环境，不能据此推断实测任务成功率。运行完整测试集时使用以下命令。
 
 ```bash
 cd 0_Fast-RUA/harness

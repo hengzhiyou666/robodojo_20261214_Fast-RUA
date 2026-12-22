@@ -10,11 +10,15 @@ from ..kernel.host import CallFailed, Stop
 from ..xpl.object_tools import ObjectTools
 from .completion import CompletionManager
 from .context_manager import TaskProgressManager
+from .context_manager.object_memory import common_support_goal
+from .context_manager.progress_guard import ProgressGuard
+from .context_manager.task_progress import _id
 from .decision_loop import DecisionLoopDetector, ObservationWindow
 from .tool_feedback import correction
 
 
 _MOTIONS = ("contact", "articulation", "free_space")
+_PICKS = ("pick_object", "pick_and_place")
 _WORKER_ACTION = {"rim_pick": "pick_object", "place": "place_object", "side_view": "inspect_object",
                   "measure": "measure_object"}
 
@@ -27,6 +31,9 @@ class ManagedActions:
         self.loop = DecisionLoopDetector()
         self.observations = ObservationWindow()
         self.progress = context.progress if context is not None else TaskProgressManager()
+        self.memory = self.progress.memory
+        self.memory.enabled = common_support_goal(getattr(session, "instruction", None))
+        self.guard = ProgressGuard()
         self.robot = context.robot if context is not None else None
         self._dispatch = dispatch
         self.completion = CompletionManager(session, self._counted, event)
@@ -61,6 +68,15 @@ class ManagedActions:
 
     def worker_dispatch(self, name, args, kwargs):
         """Check actual worker requests, including aliases and saved Python functions."""
+        if self.memory.enabled:
+            # Python can retain stale objects and issue multiple moves before
+            # feedback. Do not let it bypass a pending review or a live enum.
+            release = getattr(self.session.manipulation, "last_release", None)
+            pending_review = release is not None and release is not self.api.review.release
+            if self.memory.active or pending_review:
+                if (name in (*_PICKS, "rim_pick", "place", "side_view", "gripper")
+                        or name == "goto" and kwargs.get("dry_run") is not True):
+                    raise CallFailed("NotExecuted", "Use the listed object tools with current group IDs.")
         if name == "place" and not self.session.manipulation.carries:
             raise CallFailed("NotExecuted", "No saved grasp to place. Review the scene and task.")
         if _WORKER_ACTION.get(name, name) in self.paused:
@@ -81,16 +97,56 @@ class ManagedActions:
 
     @property
     def paused(self):
-        blocked = self.loop.blocked | self.observations.paused
+        blocked = self.loop.blocked | self.observations.paused | self.guard.paused
+        if self.memory.active:
+            if self.session.manipulation.carries or not (self.memory.sources and self.memory.destination):
+                blocked.update(_PICKS)
+            if not self.memory.support_ids:
+                blocked.add("verify_placement")
         if not self.session.manipulation.carries:
             blocked.add("place_object")
         if self.loop.measure_paused:
             blocked.add("measure_object")
         return blocked
 
+    def _group_tools(self, actions):
+        # Fields with the same name can share references in the static schema.
+        # Keep restrictions specific to this operation, frame and session.
+        memory = self.memory
+        for item in actions:
+            fn = item["function"]
+            name, params = fn["name"], fn["parameters"]
+            props = params["properties"]
+            if name == "verify_placement":
+                if not memory.active:
+                    props.pop("needs_correction", None)
+                elif memory.support_ids:
+                    props["destination_id"]["enum"] = list(memory.support_ids)
+            if not memory.active:
+                continue
+            if name in _PICKS and memory.sources and memory.destination:
+                props["source_id"]["enum"] = list(memory.sources)
+                props["destination_id"]["enum"] = [memory.destination]
+                if "destination_id" not in params["required"]:
+                    params["required"].append("destination_id")
+                if memory.side:
+                    props["arm"]["enum"] = ["auto", memory.side]
+            if name == "inspect_object" and memory.sources and memory.rechecked and memory.destination:
+                props["object_id"]["enum"] = list(memory.sources)
+                if memory.side:
+                    props["arm"]["enum"] = ["auto", memory.side]
+            if name == "place_object" and self.session.manipulation.carries:
+                if memory.destination:
+                    props["destination_id"]["enum"] = [memory.destination]
+                else:
+                    # Omission uses the preflight goal saved in Carry. Never
+                    # re-resolve an old support ID against another object.
+                    props.pop("destination_id", None)
+
     def tools(self, base):
         # Host checks the same block list even if a model ignores the advertised tools.
-        actions = self.functions
+        actions = [deepcopy(item) for item in self.functions]
+        self._group_tools(actions)
         carries = self.session.manipulation.carries
         if carries:
             priority = {"verify_grasp", "place_object", "recover"}
@@ -115,9 +171,11 @@ class ManagedActions:
                 function["description"] = ("End after checking the work. The executor handles required "
                                            "final opening and return only for empty hands.")
                 status = function["parameters"]["properties"]["status"]
-                status["enum"].insert(0, "complete")
-                status["description"] = ("Use complete after verifying all requested work. Use stuck, "
-                                         "no_budget or keep_partial if unable to continue.")
+                if not self.unfinished_group:
+                    status["enum"].insert(0, "complete")
+                status["description"] = (("Group work remains. " if self.unfinished_group else
+                                          "Use complete after verifying all requested work. ") +
+                                         "Use stuck, no_budget or keep_partial if unable to continue.")
             if function["name"] == "python":
                 function["description"] = ("Persistent Python for observations, calculations and high-level "
                                            "operations. Prefer object tools for transfers. Use recover for home.")
@@ -127,6 +185,18 @@ class ManagedActions:
         available = [f for f in actions + extra if f["function"]["name"] not in paused]
         self.active_tools = sorted(available, key=lambda f: f["function"]["name"] not in priority)
         return self.active_tools
+
+    @property
+    def unfinished_group(self):
+        return self.memory.repair or (self.memory.active and (
+            self.memory.pending or not self.memory.destination or self.occluded
+            or not (self.progress.checked or self.review_due)
+            or bool(self.session.manipulation.carries)))
+
+    @property
+    def stalled(self):
+        return (self.memory.active and self.guard.should_stop and not self.session.manipulation.carries
+                and not self.completion.requirements.handoff)
 
     def argument_error(self, name, args):
         why = correction(name, args, self.active_tools)
@@ -172,6 +242,8 @@ class ManagedActions:
 
     @property
     def transfer_ready(self):
+        if self.memory.active and not self.memory.destination:
+            return False
         return (not self.session.manipulation.carries and len(self.progress.visible_ids) >= 2
                 and bool(self.progress.remaining_ids) and not self.occluded)
 
@@ -191,7 +263,7 @@ class ManagedActions:
                           "Otherwise use the refreshed IDs or inspect an uncertain target with an empty wrist.")
         elif self.loop.measure_paused:
             scene_hint = "Measurement and scanning paused. Use the refreshed IDs or find_objects."
-        return "\n".join(x for x in (self.protocol_hint, self.loop.hint, scene_hint) if x)
+        return "\n".join(x for x in (self.protocol_hint, self.loop.hint, scene_hint, self.guard.hint) if x)
 
     def retry_message(self, text):
         # A malformed reply is never executed. Show a trusted schema for a
@@ -217,6 +289,10 @@ class ManagedActions:
                 raise CallFailed("NotExecuted", "Repeated decision paused. Inspect from a new view or change tool.")
             if error := self.argument_error(name, args):
                 return error, error
+            if reason := self.guard.reject(name, args):
+                raise CallFailed("NotExecuted", reason)
+            if name in _PICKS:
+                self.memory.select(_id(args.get("source_id")))
             answer = self.api.call(name, args)
             data = json.loads(answer)
             error = None
@@ -290,6 +366,16 @@ class ManagedActions:
             review = self.api.review
             self.progress.update(name, args, error, self.session, review,
                                  missing=self.robot.missing_ids if self.robot is not None else ())
+            if self.memory.active:
+                self.guard.record(name, args, error, carrying=bool(self.session.manipulation.carries),
+                                  released=reason == "release", evidence=self.memory.evidence,
+                                  checked=self.memory.rechecked)
+                self.event(dict(kind="group_progress", turn=turn, sources=self.memory.sources,
+                                support_ids=self.memory.support_ids, destination=self.memory.destination,
+                                rechecked=self.memory.rechecked, pending=self.memory.pending,
+                                stalled=self.guard.stalled))
+            else:
+                self.guard.reset()
             self.observations.record(name, self.progress.visible_ids,
                                      frame=self.session.host.snap.seq,
                                      carrying=bool(self.session.manipulation.carries), occluded=self.occluded,

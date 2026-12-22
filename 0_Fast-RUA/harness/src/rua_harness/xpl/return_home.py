@@ -31,10 +31,8 @@ def _empty_hand(session, dispatch, arm):
     return hand
 
 
-def _check_route(host, arm, goal):
-    """During a return, no measured object is an intended contact target."""
-    driver = host.driver
-    solids = host._solids()
+def check_empty_hand_path(driver, solids, arm, goal):
+    """Check an open-hand linear move, including its endpoint, from this driver's pose."""
     standing = driver._standing(solids)
     # The general grasp planner deduplicates old boxes by label. Preserve
     # distinct objects measured together, including ones with the same noun.
@@ -53,11 +51,11 @@ def _check_route(host, arm, goal):
         near = (solid.gap(points) < .005).any(axis=1)
         # An initially adjacent hand may move clear, never enter or re-enter.
         if near[-1] or np.any(near[1:] & ~near[:-1]):
-            raise CallFailed("NotExecuted", f"An object occupies the {arm} return path.")
+            raise CallFailed("NotExecuted", f"An object occupies the {arm} hand path.")
 
 
 def _move(host, dispatch, arm, pose):
-    _check_route(host, arm, pose)
+    check_empty_hand_path(host.driver, host._solids(), arm, pose)
     point = tuple(map(float, pose[:3, 3]))
     pitch, yaw, roll = angles_of(pose[:3, :3])
     options = dict(pitch=pitch, yaw=yaw, roll=roll, path="line", gentle=True, check_hand_clearance=True)

@@ -42,6 +42,11 @@ destination_id only for a saved goal. Empty hands have no place_object tool.
 After release, check alignment and stability once with verify_placement or the refreshed views.
 If stable, move on to the next independent object required by the task. If outlines merge, use
 the latest visible support ID and top when placing there again. Discard obsolete IDs.
+For a single group, use the current source_id and destination_id choices. Overlapping
+outlines at the support belong to the same work area. Keep the pending source after
+a path failure. If one side is out of view use find_objects to refresh both.
+Only if a previous placement visibly failed, request needs_correction=true on
+verify_placement when offered. This permits reselection for repair.
 
 ## Recovery and completion
 
