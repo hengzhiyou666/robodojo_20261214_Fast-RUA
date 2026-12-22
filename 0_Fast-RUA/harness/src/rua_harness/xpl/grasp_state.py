@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from ..kernel.host import CallFailed
 from ..robot.results import Mask, Thing
 from ..robot.host import point_of
+from ..runtime.task_constraints import TaskConstraints
 
 XYZ = tuple[float, float, float]
 
@@ -62,7 +63,8 @@ def _reason(error):
 class GraspStateManager:
     """Bounded by the number of arms. Read-only calls do not mutate a grasp."""
 
-    def __init__(self):
+    def __init__(self, constraints: TaskConstraints = TaskConstraints()):
+        self.constraints = constraints
         self.carries: dict[str, Carry] = {}
         self.failures: dict[str, Failure] = {}
         self.view_starts: dict[str, int] = {}
@@ -92,9 +94,10 @@ class GraspStateManager:
                                  "For a deliberate local release after inspection use "
                                  f"robot.release_here('{active}', confirm=True).")
 
-    def attempt(self, name, arm, source, goal, mode=None):
+    def attempt(self, name, arm, source, goal, mode=None, *, lift_height_m=None):
         task = "pick" if name in ("rim_pick", "pick_object", "pick_and_place") else name
-        key = (task, mode, _identity(source), _identity(goal))
+        lift = round(self.constraints.lift_m(lift_height_m), 3) if task == "pick" else None
+        key = (task, mode, _identity(source), _identity(goal), lift)
         last = self.failures.get(arm)
         if last and last.key == key and last.count >= 2:
             hint = ("Inspect the load and select a new measured support or a safe local release."

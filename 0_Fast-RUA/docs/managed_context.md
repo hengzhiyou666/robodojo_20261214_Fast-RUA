@@ -54,7 +54,7 @@ flowchart TD
 | `inspect_object(object_id[, arm])` | 选择空闲手腕斜拍，随后复测 |
 | `observe_scene()` | 附上当前可用视角 |
 | `pick_and_place(source_id, destination_id[, arm][, grasp_mode])` | 复测支承物，规划抓取，搬运、补偿和撤离 |
-| `pick_object(source_id[, arm][, destination_id][, grasp_mode])` | 抓取和抬升，返回实际使用的手臂 |
+| `pick_object(source_id[, arm][, destination_id][, grasp_mode][, lift_height_m])` | 抓取和抬升，返回实际使用的手臂和夹爪抬升量 |
 | `verify_grasp(arm)` | 查看夹持估计和当前图像 |
 | `place_object(arm[, destination_id])` | 有活动夹持记录时才提供。按偏移放置，可省略编号复用预先测量的目标 |
 | `verify_placement(destination_id[, needs_correction])` | 查看图像并复测目标，稳定性由模型判断。仅在当轮提供该选项且已看到放置失败时传 `needs_correction=true` |
@@ -65,6 +65,10 @@ flowchart TD
 `inspect_object`、`pick_object` 和 `pick_and_place` 省略 `arm` 时默认使用 `auto`，每次根据当前目标重新选臂。显式指定 `left` 或 `right` 时，执行层保留该选择，无法执行时返回原因。`verify_grasp`、`place_object` 和 `recover` 必须指定实际的左臂或右臂。Python 的 `robot.*` 方法仍按原签名传入明确的手臂名。
 
 搬运优先使用 `pick_and_place`。需要单独检查抬升结果时，读取 `pick_object` 返回的 `arm`，用该臂调用 `verify_grasp`，确认持物后由同一只手执行 `place_object`。两种路径都要复查放置结果。选臂与抓法分别设置。`grasp_mode` 默认为 `auto`，对宽圆形物体仅在确认有开口时选择 `auto` 或 `rim`。
+
+[任务约束](../harness/src/rua_harness/runtime/task_constraints.py)从公开英文说明段提取明确的相对抬升量、结束时是否需要持物及指定的颜色顺序，写入任务卡。颜色按原文顺序列出，方向以指令为准。要求排序却无法确定顺序时，提示模型说明信息不足，避免猜测。
+
+`pick_object` 和 `robot.pick_object` 可传 `lift_height_m`，表示从抓取位置向上移动的最小距离，单位为米，须为有限正数。规划器取该值和指令下限中的较大值，为明确的下限多留 10 毫米，再检查整条路径。抬升不足时暂停并保留夹持记录。`gripper_lift_m` 记录夹爪位移，物体是否随动、是否滑落仍需看图核实。
 
 ### 当轮工具清单和纠错
 
@@ -132,13 +136,13 @@ flowchart TD
 
 执行层会在运动前再次核对工具参数。单组限制生效或刚释放还未刷新时，抓放、腕部移动和开合要走当轮列出的物体工具，不能通过 Python 中保存的旧对象继续操作。已知还有独立物体时，局部画面中只看见支承也不能申报 `complete`。
 
-### 避免反复观察
+### 避免反复观察和抓取
 
 没有活动抓取、当前可见至少两个物体且有独立候选时，工具清单优先列出搬运和抓取。模型依据任务决定是否搬运以及选择哪些编号。持物时优先列出夹持检查、放置和恢复。
 
-[ObservationWindow](../harness/src/rua_harness/runtime/decision_loop.py) 结合当前可见编号与操作进展判断是否反复观察。仅切换相机帧不会清空测量记录。确认支承已复测，或持续观察未发现新编号时，可短暂暂停 `measure_object` 和 `scan_scene`。反复斜拍时还可暂停 `inspect_object`。若连续三次用 `observe_scene` 查看同一帧，则暂时隐藏该工具，换帧后恢复。限制最多持续两次后续决策，仍保留搜索、核验和恢复工具。发现新编号、抓取、放置或恢复会重新计数。持物、检测到遮挡、可见编号不足两个或调用出错时，解除这项限制。
+[ObservationWindow](../harness/src/rua_harness/runtime/decision_loop.py) 结合当前可见编号与操作进展判断是否反复观察。仅切换相机帧不会清空测量记录。确认支承已复测，或持续观察未发现新编号时，可短暂暂停 `measure_object` 和 `scan_scene`。若连续三次用 `observe_scene` 查看同一帧，则暂时隐藏该工具，换帧后恢复。限制最多持续两次后续决策，仍保留搜索、核验和恢复工具。发现新编号、抓取、放置或恢复会重新计数。持物、检测到遮挡、可见编号不足两个或调用出错时，解除这项限制。
 
-单组搬运期间，[ProgressGuard](../harness/src/rua_harness/runtime/context_manager/progress_guard.py) 跨工具检查是否出现新物体、首次复查结果或抓放状态变化。仅换帧、移动手腕、反复看见同一物体不会重置计数。连续 3 次无进展会提示换策略，从第 4 次起可临时限制重复观察。持续 12 次无进展、无活动夹持且无需交棒时，执行层调用收尾检查，以 `keep_partial` 结束决策，记录 `no_progress`。这些次数按决策计，与评测器的动作步数分开。
+[ProgressGuard](../harness/src/rua_harness/runtime/context_manager/progress_guard.py) 从首次抓取前就跨工具检查进展。新物体、新视角提供的有效测量、首次复查或抓放状态变化都可重置计数。仅换帧或给原位置的同一物体更换编号不算新发现。连续 3 次无进展会提示换策略，从第 4 次起可暂停重复的观察或抓取。斜拍按对象和手臂区分，抓取还区分抓法、支承和抬升量。Python 调用也受检查。连续 12 次无进展、无活动夹持、双手确认空闲且无需交棒时，以 `keep_partial` 结束决策，记录 `no_progress`。本局动作步数未增加时不触发归位。计数见 `decision.stalled`，单位为决策轮次。
 
 复查时可在 `events.jsonl` 中查看 `scene_refresh` 的触发原因、观测序号和三组编号。`group_progress` 记录可选源、支承轮廓、选定目标、复查状态、剩余工作和连续无进展次数。搜索或观察失败分别记录为 `refresh_search_failed`、`refresh_view_failed`。重复观察导致的临时暂停见 `decision.observation_pause`，暂停的工具名见 `decision.paused`。针对特定物体和手臂的拒绝原因见 `decision.error`。
 
@@ -176,7 +180,7 @@ flowchart TD
 
 [夹持状态管理器](../harness/src/rua_harness/xpl/grasp_state.py) 按手臂保存偏移和目标，ContextManager 每轮提供状态和操作提示。持物手的普通移动、回位和开合会被拦截，仍可观察或模拟检查路径。若释放未确认，先检查夹爪和下方支承，确定可就地松手后才能调用 `robot.release_here(arm, confirm=True)`。释放后仍需观察物体是否稳定。
 
-视角不一致时，重试会优先换一个斜拍方位。同一手臂对相同目标连续两次因同类原因失败，第三次相同请求会在运动前暂停。可重新侧拍、换手或重选目标。
+视角不一致时，重试会优先换一个斜拍方位。同一手臂对相同物体、支承、抓法和有效抬升量连续两次因同类原因失败，第三次相同请求会在运动前暂停。可重新侧拍、换手或重选目标。
 
 ### 手动闭爪前检查及抓空后的限制
 
@@ -188,7 +192,33 @@ flowchart TD
 
 可以换抓点、换角度、换手或改用高层工具。相同目标的新双视角测量在误差估计不超过 8 毫米且中心移动超过 16 毫米时清除关联记录。仅重复查看不会解锁。确认夹住后清空该手的旧抓空记录。这些阈值是工程初值，尚未通过任务成功率验证。
 
-## 抓深一些怎样实现
+## 普通外夹如何选择位姿
+
+`pinch` 用头部和斜拍手腕的当前轮廓复测独立放在桌上的物体。确认身份、支承、尺寸、误差和开距后，[规划器](../harness/src/rua_harness/motion/pinch.py) 按下图处理。观察角度和夹爪接近方向独立选择。
+
+```mermaid
+flowchart TD
+    A[双视角复测通过] --> B[几何候选 · 垂直、斜向、水平侧夹]
+    A -->|已配置深度模型| C[同帧腕部 RGB 与掩码 → DA3 目标和背景点云]
+    C --> D[GraspGenX 生成位姿并初筛]
+    B --> E[验证双侧接触、开度、指根和桌面净空]
+    D --> E
+    E --> F[按接触质量、置信度和姿态变化排序]
+    C -->|有效背景| G
+    F --> G[检查接近和闭爪空间，再做原有运动预检]
+    G -->|首个可行解| H[移动至抓点并以实际位姿复查接触]
+    G -->|无解| I[停止并返回原因]
+    H -->|不通过| I
+    H -->|通过| J[闭爪并确认夹持，再抬升和复查]
+```
+
+[双侧接触检查](../harness/src/rua_harness/motion/pinch_contact.py) 将物体近似为直立盒体或圆柱体，按 X5 两块指垫工作面的形状计算它们在物体两侧能同时覆盖的高度。扣除误差后至少要有半块指垫长，即 7.5 毫米。夹爪最低处距桌面须留出 2 毫米净空、2 毫米定位容差和本次测量误差。物体总高度不再受原先约 34.5 毫米的统一限制，过薄、过宽或倾斜过大的候选仍会被拒绝。接触重叠量不能证明摩擦力足够。
+
+[外夹候选生成](../harness/src/rua_harness/vision/pinch_proposals.py) 使用同帧目标和背景点云。模型位姿经过占用、风险、桌面和手部扫掠检查后，直接加入候选。模型未配置或推理失败时可继续几何规划。有效的背景点云即使未产生模型候选，也会用于检查几何候选的接近和闭爪过程。过期测量须先重测。高置信度无法绕过安全检查。
+
+点云只检查接近和闭爪。抬升、搬运、放置和撤离沿用原有的逆运动学、桌面和双臂间距预检。搬运途中的障碍物仍可能被漏检。
+
+## 边沿抓取如何确定深度
 
 模型可以对当前 RGB 观测中的直立开口容器调用 `robot.rim_pick(arm, source, destination)`。参数是手臂、源物体和可选的目标支承位置。目标可以是测量对象或者期望底面中心的世界坐标。模型观察抬升结果后再决定是否调用 `robot.place(arm, destination)`。两项工具都不负责选择对象、操作顺序或判定任务完成。
 
@@ -205,14 +235,18 @@ flowchart TD
 
 [执行层](../harness/src/rua_harness/xpl/manipulation.py) 在闭合前复核实测夹爪姿态，闭合后重新读取夹爪位置并记录抓点到支承中心的偏移。夹持不明时暂停并附图。动作仍由原运动驱动逐步交给官方环境。独立夹爪净空检查应用于 `rim_pick` 和配套的 `place`，默认基线保持原有行为。
 
-## DA3 与 GraspGenX 背景评分
+## DA3 与 GraspGenX 配置和日志
 
-在 `--managed-context` 下，启动脚本从 `runtime/graspgenx-root.txt` 读取本机外部安装根目录。该文件只含一行路径，不进入版本库。可以显式设置 `RUA_GRASPGENX_ROOT` 覆盖它，设为空字符串可关闭模型评分。单独部署时直接传入环境变量。
+在 `--managed-context` 下，启动脚本从 `runtime/graspgenx-root.txt` 读取本机外部安装根目录。该文件只含一行路径，不进入版本库。可以显式设置 `RUA_GRASPGENX_ROOT` 覆盖它，设为空字符串可关闭 GraspGenX。单独设置了 `RUA_DA3_ROOT` 时，普通外夹仍会尝试获取深度和背景。单独部署时直接传入环境变量。
 
 - GraspGenX 需要 `1_models/GraspGenX/release/{gen,dis}`、`5_references/GraspGenX`、X5 夹爪描述和 `2_harness/rgb_agent/grasp/{generator,scene}.py`。详见[推理入口](../harness/src/rua_harness/vision/wrist_graspgen.py)。
 - DA3 默认复用该根目录，需要 `1_models/DA3-BASE/model.safetensors`、`5_references/Depth-Anything-3/src` 和 `.venv-da3`。可用 `RUA_DA3_ROOT` 和 `RUA_DA3_PYTHON` 分别指定安装目录及解释器。两个推理进程均在本机运行，需匹配 Python 3.11 和 CUDA 依赖。仓库不含这些外部权重和环境。
 
-`rim_pick` 复用刚才拟合上沿的手腕帧和目标掩码。[DA3](../harness/src/rua_harness/vision/wrist_depth.py) 从本帧 RGB 预测相对深度，[点云模块](../harness/src/rua_harness/vision/cloud.py) 用可见桌面和相机标定确定尺度。目标和背景均剔除机器人自身。背景保留其他可见物体，并排除整个目标轮廓。仅桌面像素参与尺度估算。未观测部分保持为空。
+`pinch` 使用复测源物体时的手腕帧和目标掩码，`rim_pick` 使用拟合上沿时的手腕帧和目标掩码。[DA3](../harness/src/rua_harness/vision/wrist_depth.py) 从本帧 RGB 预测相对深度，[点云模块](../harness/src/rua_harness/vision/cloud.py) 用可见桌面和相机标定确定尺度。目标和背景均剔除机器人自身。背景保留其他可见物体，并排除整个目标轮廓。仅桌面像素参与尺度估算。未观测部分保持为空。
+
+普通外夹的 `pinch_graspgenx` 记录输入点数、模型生成数量和初筛结果。拒绝原因可能重叠。`pinch_candidates` 记录各来源的候选数、拒绝原因和最终选择，路径检查在首个可行解处停止。`pinch_plan` 和 `pinch_contact` 分别记录规划值和闭爪前的实测估计，`pad_overlap_m` 表示双侧共同接触高度。
+
+### 边沿抓取的背景评分
 
 [评分函数](../harness/src/rua_harness/vision/rim_score.py) 把目标和背景分别传给生成器。背景扫掠有占用或桌面净空不够的提议不能投票。其余提议按置信度、与可行接触点的距离、方向和有效深度加权。有效深度达到指垫长度时，模型提议的深度权重达到 1。规划器使用投票对可行接触点排序，最后执行的姿态可以与模型提议不同。背景扫掠针对模型提议，不能保证最后的整条运动路径避开所有物体。
 
@@ -225,6 +259,15 @@ flowchart TD
 ```bash
 cd 0_Fast-RUA/harness
 PYTHONPATH=src .venvs/robodojo-policy/bin/python -m pytest -q tests
+```
+
+本机已安装权重并配置好根目录文件时，可从仓库根目录运行[离线外夹检查](../harness/scripts/smoke_exterior_grasp.py)。脚本用合成 RGB、已知掩码和物体尺寸运行 DA3、GraspGenX 与 X5 运动预检。终端会打印输出目录，内含 `synthetic.png` 和 `report.json`。这项检查不执行闭爪，也不启动仿真。
+
+```bash
+cd 0_Fast-RUA/harness
+RUA_GRASPGENX_ROOT="$(cat ../../runtime/graspgenx-root.txt)" \
+  HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONPATH=src \
+  .venvs/robodojo-policy/bin/python -B scripts/smoke_exterior_grasp.py
 ```
 
 在 `events.jsonl` 中查看 `context.available_tools` 可核对当轮实际发送的工具清单。`context.task_progress` 和 `context.replies_left` 分别记录提供给模型的任务进度和剩余回复次数。同一事件还记录输入预算、发送的图片编号和归档轮次。实际 token 用量见 `reply.usage`。`object_tool` 记录结构化参数，`decision` 记录错误和被暂停的动作。rim_observation、rim_plan、rim_contact 和 place 分别记录观测、规划、接触估计和释放。闭爪间距与夹持中心低于上沿的距离是两个不同的量。结果以评测器 _result.json 为准。

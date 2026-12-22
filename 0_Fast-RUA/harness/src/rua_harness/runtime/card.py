@@ -19,6 +19,7 @@ from ..motion.driver import display_angles
 from ..state import CAMERAS, Snapshot
 from ..world import ARMS, GRASP_REACH
 from .finish_requirements import finish_requirements
+from .task_constraints import task_constraints
 
 ROOT = Path(__file__).resolve().parents[3]
 PROMPTS = ROOT / "prompts"
@@ -114,6 +115,8 @@ def task_card(first: Snapshot, *, with_ladder: bool, with_skill: bool,
         lines.append(f"Step budget: {first.step_limit} steps for the whole episode "
                      f"(used so far: {first.step or 0}).")
     if managed:
+        if guidance := task_constraints(first.instruction).render():
+            lines.append(guidance)
         lines.append(_finish_note(first.instruction))
         lines.append('Start poses ("origin")')
     else:

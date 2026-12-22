@@ -30,14 +30,18 @@ class Robot(BaseRobot):
         """
         return self._call("rim_pick", (arm, source, destination), {})
 
-    def pick_object(self, arm, source, destination=None, *, grasp_mode="auto"):
+    def pick_object(self, arm, source, destination=None, *, grasp_mode="auto", lift_height_m=None):
         """Plan and lift a measured tabletop object. Optionally preflight a support.
 
         Auto uses an exterior pinch or a circular rim. Before using rim or auto
         on a wide object, visually confirm a clear opening and a free wall.
-        Inspect the grip after lifting, then call place with the same arm.
+        lift_height_m is an optional positive minimum rise from the grasp in
+        metres. Inspect the grip after lifting. Keep holding if requested.
         """
-        return self._call("pick_object", (arm, source, destination), dict(grasp_mode=grasp_mode))
+        options = dict(grasp_mode=grasp_mode)
+        if lift_height_m is not None:
+            options["lift_height_m"] = lift_height_m
+        return self._call("pick_object", (arm, source, destination), options)
 
     def place(self, arm, destination=None):
         """Place the held object at a support Thing or bottom xyz, or use the preflight goal."""

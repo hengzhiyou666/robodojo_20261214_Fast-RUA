@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .task_constraints import parse_lift_height
+
 
 def _normalize(value, field):
     # XML arguments can arrive as strings. Follow ObjectTools._validate without
@@ -21,6 +23,12 @@ def _valid(value, field):
     kind = field.get("type")
     if kind == "integer":
         return type(value) is int and ("minimum" not in field or value >= field["minimum"])
+    if kind == "number" and field.get("exclusiveMinimum") == 0:
+        try:
+            parse_lift_height(value)
+        except ValueError:
+            return False
+        return True
     if kind == "boolean":
         return type(value) is bool
     if kind == "string":
@@ -34,6 +42,8 @@ def _expected(field):
     kind = field.get("type", "value")
     if kind == "integer" and field.get("minimum") == 1:
         return "positive integer"
+    if kind == "number" and field.get("exclusiveMinimum") == 0:
+        return "positive finite number in metres"
     return {"string": "non-empty text", "boolean": "true or false"}.get(kind, kind)
 
 

@@ -53,7 +53,7 @@ class ArmSelector:
     def __init__(self, session):
         self.session = session
 
-    def select(self, source, destination=None, *, inspect=False, grasp_mode="auto") -> str:
+    def select(self, source, destination=None, *, inspect=False, grasp_mode="auto", lift_height_m=None) -> str:
         host = self.session.host
         manager = self.session.manipulation
         shape = _geometry(host, source)
@@ -87,7 +87,7 @@ class ArmSelector:
                 # selecting a hand the guarded executor must decline.
                 try:
                     manager.state.attempt("pick_and_place" if support else "pick_object",
-                                          arm, source, destination, mode)
+                                          arm, source, destination, mode, lift_height_m=lift_height_m)
                 except CallFailed:
                     decisions[arm] = dict(excluded="retry_limit")
                     continue

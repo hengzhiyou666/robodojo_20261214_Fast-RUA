@@ -13,6 +13,7 @@ import os
 from ..motion.pinch import plan_pinch
 from ..motion.rim import Plan, XYZ, plan
 from ..robot.results import Mask, Thing
+from ..vision.pinch_proposals import pinch_proposals
 from .oblique import observe
 from .rim_vision import Rim, initial, refine, wrist_scene
 
@@ -22,6 +23,7 @@ class PlannedGrasp:
     mode: str
     geometry: Rim
     path: Plan
+    measurement: Thing | None = None
 
 
 class GraspPlanner:
@@ -72,8 +74,9 @@ class GraspPlanner:
             raise ValueError("Source and destination overlap. Check the measurements.")
 
     def prepare(self, arm: str, item: Thing, prior: Rim, goal: XYZ | None, *,
-                mode: str, view_index: int) -> PlannedGrasp:
+                mode: str, view_index: int, min_lift_m: float = 0.) -> PlannedGrasp:
         host = self.host
+        options = {"min_lift_m": min_lift_m} if min_lift_m else {}
         self._check_goal(prior, goal)
         if self.route(item, mode) == "pinch":
             wrist, _, _ = observe(host, prior, arm, view_index=view_index)
@@ -84,9 +87,17 @@ class GraspPlanner:
             shape = initial(host, fresh)
             self._check_goal(shape, goal)
             if self.route(fresh, mode) == "pinch":
-                # Checks width including pose uncertainty, two views, table
-                # support, hand clearance and IK over every requested leg.
-                return PlannedGrasp("pinch", shape, plan_pinch(host, arm, fresh, goal))
+                if os.getenv("RUA_GRASPGENX_ROOT") or os.getenv("RUA_DA3_ROOT"):
+                    # Defer inference until the basic measurement, identity and
+                    # aperture checks pass. Never use a pre-motion source mask.
+                    def evidence():
+                        return pinch_proposals(
+                            host.rig, fresh, log=host.log,
+                            scene_provider=lambda: wrist_scene(host, fresh.masks[wrist.name]))
+
+                    options["evidence_provider"] = evidence
+                path = plan_pinch(host, arm, fresh, goal, **options)
+                return PlannedGrasp("pinch", shape, path, fresh)
             # An occluded prior underestimated width. A fresh circular fit
             # is mandatory before approaching a possible wall.
             prior = shape
@@ -100,5 +111,5 @@ class GraspPlanner:
             return rim_scores((rim.x, rim.y), rim.radius, rim.top, height, points, log=host.log,
                               scene_provider=lambda: wrist_scene(host, mask), rig=host.rig)
 
-        path = plan(host, arm, rim, goal, score=votes if os.getenv("RUA_GRASPGENX_ROOT") else None)
+        path = plan(host, arm, rim, goal, score=votes if os.getenv("RUA_GRASPGENX_ROOT") else None, **options)
         return PlannedGrasp("rim", rim, path)

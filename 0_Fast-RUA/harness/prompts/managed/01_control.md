@@ -31,10 +31,13 @@ the path, grasps, compensates the grasp offset, places and retreats.
 
 - rim pinches one wall of an upright circular container with a clear opening. A centre close
   misses a wall when the opening exceeds the gripper gap (0.089 m).
-- pinch grips a compact object's exterior across its narrow side.
+- pinch grips opposing exterior faces. It checks vertical, inclined and side approaches
+  and available wrist depth proposals. Let the planner choose the contact and finger height.
 - auto selects between these geometries. Confirm a clear round opening first for wide objects.
 
 Use pick_object for a separate lift. Supply destination_id only for a planned placement.
+For a required minimum upward displacement, lift_height_m takes a positive distance in metres
+from the grasp. The reported lift is gripper travel. Check the object itself in the views.
 Call verify_grasp with the arm returned by the lift. If the task ends with a held object,
 keep holding it. For a requested placement, call place_object on the holding arm and omit
 destination_id only for a saved goal. Empty hands have no place_object tool.
@@ -51,6 +54,8 @@ verify_placement when offered. This permits reselection for repair.
 ## Recovery and completion
 
 Change view, object, arm or method after failure. Avoid repeating a failed action.
+Follow any specified color order exactly. If an order is required but missing, report the gap
+without guessing or claiming completion.
 Call recover with arm and action=inspect for uncertainty or action=open for an empty closed
 hand. For an interrupted grasp, use action=release_here and confirm=true only after visually
 checking a safe support below. Use recover with arm and action=home for an individual empty

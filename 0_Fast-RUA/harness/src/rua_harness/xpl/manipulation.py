@@ -10,9 +10,11 @@ from ..geometry import angle_between
 from ..kernel.host import CallFailed
 from ..motion.grasp_geometry import TABLE_MARGIN_M, grasp_metrics
 from ..motion.ik import ROT_TOL
+from ..motion.pinch_contact import pinch_contact
 from ..motion.pose import rotation_of
 from ..robot.host import point_of
 from ..robot.results import Mask, NotFound, Thing
+from ..runtime.task_constraints import task_constraints
 from .dynamic_tools import DynamicToolManager
 from .grasp_planner import GraspPlanner
 from .grasp_state import Carry, GraspStateManager
@@ -25,7 +27,7 @@ from .support import measure_support
 class Manipulation:
     def __init__(self, host):
         self.host = host
-        self.state = GraspStateManager()
+        self.state = GraspStateManager(task_constraints(getattr(getattr(host, "snap", None), "instruction", None)))
         self.carries = self.state.carries
         self.tools = DynamicToolManager(host, self.state)
         self.planner = GraspPlanner(host)
@@ -77,7 +79,7 @@ class Manipulation:
                 mode = "rim" if is_pick else None
                 if name in ("pick_object", "pick_and_place"):
                     mode = self.planner.route(source, kwargs.get("grasp_mode", "auto"))
-                key = self.state.attempt(name, arm, source, goal, mode)
+                key = self.state.attempt(name, arm, source, goal, mode, lift_height_m=kwargs.get("lift_height_m"))
             result = tools[name](*args, **kwargs)
         except (ValueError, NotFound, CallFailed) as exc:
             if key is not None:
@@ -153,27 +155,41 @@ class Manipulation:
     def _look(self, arm, note):
         self.host.dispatch("look", (["head", f"{arm}_wrist"],), {"tile": True, "note": note})
 
-    def pick_object(self, arm, source, destination=None, *, grasp_mode="auto"):
-        return self.pick(arm, source, destination, grasp_mode=grasp_mode)
+    def pick_object(self, arm, source, destination=None, *, grasp_mode="auto", lift_height_m=None):
+        return self.pick(arm, source, destination, grasp_mode=grasp_mode, lift_height_m=lift_height_m)
 
-    def pick(self, arm, source, destination=None, *, grasp_mode="rim"):
+    def pick(self, arm, source, destination=None, *, grasp_mode="rim", lift_height_m=None):
         if arm in self.carries:
             raise ValueError("A previous grasp is still active.")
         if (isinstance(source, (Mask, Thing)) and isinstance(destination, type(source))
                 and source.id == destination.id):
             raise ValueError("Select different source and destination objects.")
+        min_lift_m = self.state.constraints.lift_m(lift_height_m)
         item, prior = self.planner.locate(source)
         goal = self._support(destination, inspect_arm=arm)
         grasp = self.planner.prepare(arm, item, prior, goal, mode=grasp_mode,
-                                     view_index=self.state.view_index(arm))
-        return self._execute(arm, item, destination, goal, grasp.geometry, grasp.path, grasp.mode)
+                                     view_index=self.state.view_index(arm), min_lift_m=min_lift_m)
+        return self._execute(arm, grasp.measurement or item, destination, goal, grasp.geometry,
+                             grasp.path, grasp.mode, min_lift_m)
 
-    def _execute(self, arm, source, destination, goal, shape, chosen, mode):
+    def _contact(self, mode, source, shape, point, rotation):
+        if mode == "pinch":
+            contact = pinch_contact(self.host.rig, source, point, rotation)
+            if not contact.ok:
+                raise CallFailed("Blocked", f"Unsafe exterior contact ({contact.reason}). Reinspect before closing.")
+            return contact.clearance, contact.overlap, contact.score
+        gap, depth, quality = grasp_metrics(self.host.rig, [point], [rotation], shape.top)
+        if gap[0] < TABLE_MARGIN_M or depth[0] <= 0:
+            raise CallFailed("Blocked", "Insufficient table clearance or pad engagement. Inspect before retrying.")
+        if dist(point[:2], (shape.x, shape.y)) < shape.radius / 2:
+            raise CallFailed("Blocked", "Grasp point is inside the fitted opening. Inspect the rim again.")
+        return float(gap[0]), float(depth[0]), float(quality[0])
+
+    def _execute(self, arm, source, destination, goal, shape, chosen, mode, min_lift_m):
         host = self.host
-        clearance, depth, quality = grasp_metrics(
-            host.rig, [chosen.grasp], [rotation_of(*chosen.angles)], shape.top)
-        host.log({"kind": f"{mode}_plan", "table_clearance_m": float(clearance[0]),
-                  "effective_depth_m": float(depth[0]), "depth_score": float(quality[0]),
+        clearance, depth, quality = self._contact(mode, source, shape, chosen.grasp, rotation_of(*chosen.angles))
+        host.log({"kind": f"{mode}_plan", "table_clearance_m": clearance,
+                  "effective_depth_m": depth, "depth_score": quality, "min_lift_m": min_lift_m,
                   "arm": arm, "source_xy": [shape.x, shape.y], "top": shape.top,
                   "radius": shape.radius, "goal": goal, "angles": chosen.angles, "grasp": chosen.grasp,
                   "pre": chosen.pre, "lift": chosen.lift, "planned_depth_m": shape.top - chosen.grasp[2]})
@@ -181,20 +197,18 @@ class Manipulation:
         self._go(arm, chosen.grasp, chosen.angles)
         # Recheck the achieved pose, including angular error, before closing.
         reached = host.driver.grasp_pose(arm)
-        gap, engagement, _ = grasp_metrics(host.rig, reached[None, :3, 3], reached[None, :3, :3], shape.top)
-        if gap[0] < TABLE_MARGIN_M or engagement[0] <= 0:
-            raise CallFailed("Blocked", "Insufficient table clearance or pad engagement. Inspect before retrying.")
-        # The wall planner targets the outer third of a fitted opening.
-        # Reject a centred contact even if it clears the table.
-        if mode == "rim" and dist(reached[:2, 3], (shape.x, shape.y)) < shape.radius / 2:
-            raise CallFailed("Blocked", "Grasp point is inside the fitted opening. Inspect the rim again.")
+        gap, engagement, _ = self._contact(mode, source, shape, reached[:3, 3], reached[:3, :3])
         grip = host.dispatch("gripper", (arm, "close"), {})
-        pad = host.driver.grasp_pose(arm)[:3, 3]
+        pad = host.driver.grasp_pose(arm)[:3, 3].copy()
         offset = tuple(map(float, pad - (shape.x, shape.y, host.rig.table_z)))
         report = dict(arm=arm, grasp_mode=mode, source=source.id, target=getattr(destination, "id", None), goal=goal,
-                      width_m=float(grip.width_m), estimated_depth_m=float(shape.top - pad[2]))
+                      width_m=float(grip.width_m))
+        if mode == "pinch":
+            report["pad_overlap_m"] = engagement
+        else:
+            report["estimated_depth_m"] = float(shape.top - pad[2])
         host.log({"kind": f"{mode}_contact", **report, "holding": grip.holding, "xyz": pad.tolist(),
-                  "preclose_table_clearance_m": float(gap[0]), "preclose_effective_depth_m": float(engagement[0])})
+                  "preclose_table_clearance_m": gap, "preclose_effective_depth_m": engagement})
         if grip.holding is not False:
             # Record contact before lifting. A refused lift may leave a held load.
             self.carries[arm] = Carry(
@@ -204,9 +218,13 @@ class Manipulation:
         if not grip.holding:
             self._look(arm, "uncertain closure, inspect before moving")
             return dict(report, status="unconfirmed_contact")
-        self._go(arm, chosen.lift, chosen.angles)
+        lifted = self._go(arm, chosen.lift, chosen.angles)
+        rise = float(lifted.at[2] - pad[2])
         self._look(arm, "after lift, check load and alignment")
-        return dict(report, status="lifted_unverified", offset=offset)
+        if min_lift_m and not rise > min_lift_m:
+            self.carries[arm].status = "interrupted"
+            raise CallFailed("Blocked", "Lift fell short. Preserve the load and verify the grasp.")
+        return dict(report, status="lifted_unverified", offset=offset, gripper_lift_m=rise)
 
     def pick_and_place(self, arm, source, destination, *, grasp_mode="auto"):
         """One model-selected transfer, stopping before release on uncertain contact."""

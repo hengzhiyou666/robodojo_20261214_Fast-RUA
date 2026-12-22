@@ -6,7 +6,7 @@ readings are used here. The caller decides whether to execute the plan.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Callable
 
 import numpy as np
@@ -36,6 +36,17 @@ class Plan:
     angles: XYZ  # pitch, yaw and roll in degrees, explicit even on release
     above: XYZ | None = None
     place: XYZ | None = None
+
+
+def with_lift(candidate: Plan, min_lift_m: float) -> Plan:
+    """Raise the planned transport plane before checking every IK leg."""
+    if not np.isfinite(min_lift_m) or min_lift_m < 0:
+        raise ValueError("Expected a finite non-negative lift distance in metres.")
+    if not min_lift_m:
+        return candidate
+    z = max(candidate.lift[2], candidate.grasp[2] + min_lift_m + _RIM_RESERVE)
+    above = (*candidate.above[:2], z) if candidate.above is not None else None
+    return replace(candidate, lift=(*candidate.lift[:2], z), above=above)
 
 
 def _candidates(rig, source, destination):
@@ -141,7 +152,7 @@ def _reachable(chain, q, other_points, candidate):
 
 
 def plan(host, arm: str, source: Rim, destination: XYZ | None, *,
-         score: Callable[[list[XYZ]], list[float]] | None = None) -> Plan:
+         score: Callable[[list[XYZ]], list[float]] | None = None, min_lift_m: float = 0.) -> Plan:
     """Find one feasible plan without moving. Destination is the support
     beneath the vessel centre. Higher optional scores favour a contact, but
     can never override clearance or path checks.
@@ -161,7 +172,7 @@ def plan(host, arm: str, source: Rim, destination: XYZ | None, *,
     other_points = link_points(driver.chains[other], driver.now.arms[other].joints)
     if arm_gap(link_points(chain, q), other_points) < _ARM_GAP:
         raise ValueError("Separate the arms before approaching the rim.")
-    candidates = list(_candidates(rig, source, destination))
+    candidates = [with_lift(p, min_lift_m) for p in _candidates(rig, source, destination)]
     if not candidates:
         raise ValueError("Too little clearance for a deep pinch with the open fingers.")
 

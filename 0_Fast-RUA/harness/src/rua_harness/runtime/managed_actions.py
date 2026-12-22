@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from contextlib import contextmanager
 from copy import deepcopy
 
 from ..kernel.host import CallFailed, Stop
+from ..robot.results import Grip, Move
 from ..xpl.object_tools import ObjectTools
 from .completion import CompletionManager
 from .context_manager import TaskProgressManager
@@ -14,6 +16,7 @@ from .context_manager.object_memory import common_support_goal
 from .context_manager.progress_guard import ProgressGuard
 from .context_manager.task_progress import _id
 from .decision_loop import DecisionLoopDetector, ObservationWindow
+from .task_constraints import task_constraints
 from .tool_feedback import correction
 
 
@@ -21,6 +24,22 @@ _MOTIONS = ("contact", "articulation", "free_space")
 _PICKS = ("pick_object", "pick_and_place")
 _WORKER_ACTION = {"rim_pick": "pick_object", "place": "place_object", "side_view": "inspect_object",
                   "measure": "measure_object"}
+
+
+def _worker_arguments(name, args, kwargs):
+    """Match the public proxy's positional arguments to object-tool fields."""
+    def identifier(index):
+        return getattr(args[index], "id", None) if len(args) > index else None
+
+    if name == "measure":
+        return {"object_id": identifier(0)}
+    if args and name == "side_view":
+        return {"arm": args[0], "object_id": identifier(1)}
+    if args and name in (*_PICKS, "rim_pick"):
+        return dict(arm=args[0], source_id=identifier(1), destination_id=identifier(2),
+                    lift_height_m=kwargs.get("lift_height_m"),
+                    grasp_mode="rim" if name == "rim_pick" else kwargs.get("grasp_mode", "auto"))
+    return {}
 
 
 class ManagedActions:
@@ -33,7 +52,7 @@ class ManagedActions:
         self.progress = context.progress if context is not None else TaskProgressManager()
         self.memory = self.progress.memory
         self.memory.enabled = common_support_goal(getattr(session, "instruction", None))
-        self.guard = ProgressGuard()
+        self.guard = ProgressGuard(task_constraints(getattr(session, "instruction", None)))
         self.robot = context.robot if context is not None else None
         self._dispatch = dispatch
         self.completion = CompletionManager(session, self._counted, event)
@@ -47,6 +66,8 @@ class ManagedActions:
         self.functions = self.api.schemas()
         self.active_tools = self.functions
         self.motion = None
+        self._cell_attempts = Counter()
+        self._cell_evidence = set()
         self.protocol_hint = ""
         self.last_picture = None
         self.last_measurement = None
@@ -65,6 +86,8 @@ class ManagedActions:
             yield
         finally:
             self.motion = None
+            self._cell_attempts.clear()
+            self._cell_evidence.clear()
 
     def worker_dispatch(self, name, args, kwargs):
         """Check actual worker requests, including aliases and saved Python functions."""
@@ -79,7 +102,8 @@ class ManagedActions:
                     raise CallFailed("NotExecuted", "Use the listed object tools with current group IDs.")
         if name == "place" and not self.session.manipulation.carries:
             raise CallFailed("NotExecuted", "No saved grasp to place. Review the scene and task.")
-        if _WORKER_ACTION.get(name, name) in self.paused:
+        action = _WORKER_ACTION.get(name, name)
+        if action in self.paused:
             raise CallFailed("NotExecuted", "Repeated decision paused. Use a different view or search.")
         if name == "home":
             raise CallFailed("NotExecuted", "Use recover with arm and action=home for an empty arm after the task.")
@@ -87,7 +111,23 @@ class ManagedActions:
             raise CallFailed("NotExecuted", f"{name} was refused. Use pick_and_place or pick_object with "
                              "grasp_mode, place_object when holding, or recover to open an empty hand. "
                              "Only special motions take a motion parameter alongside code.")
+        fields = _worker_arguments(name, args, kwargs)
+        if reason := self.guard.reject(action, fields):
+            raise CallFailed("NotExecuted", reason)
+        if key := self.guard.attempt(action, fields):
+            if self._cell_attempts[key] >= 2:
+                raise CallFailed("NotExecuted", "Repeated request in one cell. Review the results first.")
+            self._cell_attempts[key] += 1
         result = self._dispatch(name, args, kwargs)
+        # A cell may legitimately repeat the same Python code to move along
+        # a path. Count distinct reached poses, never code or camera steps.
+        if self.motion and name == "goto" and isinstance(result, Move):
+            if result.moved and result.ok and not result.dry_run and not kwargs.get("dry_run"):
+                self._cell_evidence.add(("pose", result.arm, *(round(x, 3) for x in result.at),
+                                         *(round(x) for x in result.angles)))
+        elif self.motion and name == "gripper" and isinstance(result, Grip):
+            if result.steps and not result.refused and not result.halt:
+                self._cell_evidence.add(("hand", result.arm, round(result.opening, 2), result.holding))
         if name in ("find", "measure"):
             index, field = (1, "text") if name == "find" else (0, "target")
             query = args[index] if len(args) > index else kwargs.get(field)
@@ -97,7 +137,8 @@ class ManagedActions:
 
     @property
     def paused(self):
-        blocked = self.loop.blocked | self.observations.paused | self.guard.paused
+        # Repeated wrist views are paused by target and arm in ProgressGuard.
+        blocked = self.loop.blocked | (self.observations.paused - {"inspect_object"}) | self.guard.paused
         if self.memory.active:
             if self.session.manipulation.carries or not (self.memory.sources and self.memory.destination):
                 blocked.update(_PICKS)
@@ -195,8 +236,15 @@ class ManagedActions:
 
     @property
     def stalled(self):
-        return (self.memory.active and self.guard.should_stop and not self.session.manipulation.carries
-                and not self.completion.requirements.handoff)
+        if (not self.guard.should_stop or self.session.manipulation.carries
+                or self.completion.requirements.handoff):
+            return False
+        # Manual pinches have no saved Carry. Preserve control on uncertain
+        # contact as well as a confirmed load, even outside a transfer goal.
+        host = self.session.host
+        arms = getattr(getattr(host, "rig", None), "arms", ())
+        holding = getattr(getattr(host, "driver", None), "holding", None)
+        return all(callable(holding) and holding(arm) is False for arm in arms)
 
     def argument_error(self, name, args):
         why = correction(name, args, self.active_tools)
@@ -327,13 +375,10 @@ class ManagedActions:
                 self.last_measurement = seq
             elif name == "recover" and args.get("action") in ("open", "home", "release_here"):
                 progress = self.session.step != before
-        self.loop.record(name, args, error, progress)
         refreshed = None
         reason = None
         # Malformed calls are not failed sensor reads. They must never trigger
         # a wrist move, a search, or a release review.
-        if name in self.paused:
-            self.protocol_hint = ""
         if not invalid and not self.session.over:
             host = self.session.host
             review = self.api.review
@@ -366,21 +411,35 @@ class ManagedActions:
             review = self.api.review
             self.progress.update(name, args, error, self.session, review,
                                  missing=self.robot.missing_ids if self.robot is not None else ())
+            evidence = set()
             if self.memory.active:
-                self.guard.record(name, args, error, carrying=bool(self.session.manipulation.carries),
-                                  released=reason == "release", evidence=self.memory.evidence,
-                                  checked=self.memory.rechecked)
+                evidence.update(self.memory.evidence)
+            elif self.progress.visible_ids:
+                evidence.update(self.guard.observations(self.session.host._things(), self.progress.visible_ids))
+            if name == "python":
+                evidence.update(self._cell_evidence)
+            self.guard.record(name, args, error, carrying=bool(self.session.manipulation.carries),
+                              released=reason == "release", evidence=evidence,
+                              checked=self.memory.rechecked if self.memory.active else self.progress.checked,
+                              attempts=self._cell_attempts if name == "python" else ())
+            if name == "python":
+                progress = self.guard.stalled == 0
+            if self.memory.active:
                 self.event(dict(kind="group_progress", turn=turn, sources=self.memory.sources,
                                 support_ids=self.memory.support_ids, destination=self.memory.destination,
                                 rechecked=self.memory.rechecked, pending=self.memory.pending,
                                 stalled=self.guard.stalled))
-            else:
-                self.guard.reset()
             self.observations.record(name, self.progress.visible_ids,
                                      frame=self.session.host.snap.seq,
                                      carrying=bool(self.session.manipulation.carries), occluded=self.occluded,
                                      checked=self.progress.checked, error=error, released=reason == "release")
+        # A failed preflight for one target must not hide grasp tools for
+        # other objects, wrists or modes. The guard checks these per attempt.
+        if name not in _PICKS or not self.guard.attempt(name, args) or progress:
+            self.loop.record(name, args, error, progress)
+        if name in self.paused:
+            self.protocol_hint = ""
         self.event(dict(kind="decision", turn=turn, name=name, error=error, step=self.session.step,
                         paused=sorted(self.paused), observation_pause=sorted(self.observations.paused),
-                        hint=self.guidance))
+                        stalled=self.guard.stalled, hint=self.guidance))
         return refreshed

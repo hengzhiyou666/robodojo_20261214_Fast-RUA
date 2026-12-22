@@ -86,7 +86,7 @@ def refine(host, rim: Rim, arm: str, *, view_index=0) -> tuple[Rim, Mask]:
 
 
 def wrist_scene(host, mask: Mask):
-    """Use the exact registered wrist image that supplied the near rim contour."""
+    """Use the exact registered wrist image that supplied the target outline."""
     from ..vision.cloud import build_grasp_scene
     from ..vision.wrist_depth import predict
 

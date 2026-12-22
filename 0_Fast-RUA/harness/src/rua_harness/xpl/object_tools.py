@@ -15,6 +15,7 @@ import numpy as np
 
 from ..kernel.host import CallFailed
 from ..robot.results import Thing
+from ..runtime.task_constraints import parse_lift_height
 from .scene_review import SceneReview
 
 
@@ -25,6 +26,8 @@ _FIELDS = {
     "object_id": {"type": "integer", "minimum": 1},
     "source_id": {"type": "integer", "minimum": 1},
     "destination_id": {"type": "integer", "minimum": 1, "description": "ID of the support."},
+    "lift_height_m": {"type": "number", "exclusiveMinimum": 0,
+                      "description": "Minimum upward travel from the grasp in metres. Omit for the planned lift."},
     "grasp_mode": {"type": "string", "enum": ["auto", "rim", "pinch"], "default": "auto",
                    "description": "Confirm a visibly open interior for rim or auto on wide round objects. "
                                   "Use pinch for compact objects."},
@@ -64,7 +67,7 @@ _FUNCTIONS = [
     _function("measure_object", "Measure position, size and top in metres. Repeated failed reads can trigger one oblique inspection.", ("object_id",)),
     _function("observe_scene", "Attach current head and wrist views without moving."),
     _function("pick_object", "Grasp and lift for inspection. Supply a support to preplan placement.",
-              ("source_id",), ("arm", "destination_id", "grasp_mode")),
+              ("source_id",), ("arm", "destination_id", "grasp_mode", "lift_height_m")),
     _function("verify_grasp", "Check gripper feedback and inspect views after lifting.", ("arm",)),
     _function("place_object", "Place an active grasp. Omit destination_id to reuse its measured goal.",
               ("arm",), ("destination_id",)),
@@ -95,6 +98,11 @@ def _validate(name, arguments):
                 value = args[key] = int(value)
             if type(value) is not int or value < 1:
                 raise CallFailed("ValueError", f"Use a positive measured {key} from find_objects.")
+        elif key == "lift_height_m":
+            try:
+                args[key] = parse_lift_height(value)
+            except ValueError as exc:
+                raise CallFailed("ValueError", str(exc)) from None
         elif field["type"] == "boolean":
             if isinstance(value, str) and value.lower() in ("true", "false"):
                 value = args[key] = value.lower() == "true"
@@ -225,7 +233,8 @@ class ObjectTools:
         return scan_scene(self, query)
 
     def _run(self, name, *, arm=None, object_id=None, source_id=None, destination_id=None,
-             grasp_mode="auto", text=None, query=None, action=None, confirm=False, needs_correction=False):
+             grasp_mode="auto", lift_height_m=None, text=None, query=None, action=None, confirm=False,
+             needs_correction=False):
         if name == "find_objects":
             return self._find(text)
         if name == "scan_scene":
@@ -251,9 +260,12 @@ class ObjectTools:
             if name == "place_object":
                 return self._dispatch("place", arm, destination)
             source = self._object(source_id)
+            options = dict(grasp_mode=grasp_mode)
+            if lift_height_m is not None:
+                options["lift_height_m"] = lift_height_m
             if arm in (None, "auto"):
-                arm = self.selector.select(source, destination, grasp_mode=grasp_mode)
-            return self._dispatch(name, arm, source, destination, grasp_mode=grasp_mode)
+                arm = self.selector.select(source, destination, **options)
+            return self._dispatch(name, arm, source, destination, **options)
         if name == "recover" and action == "release_here":
             if not confirm:
                 raise CallFailed("NotExecuted", "Inspect the support and set confirm=true for release_here.")

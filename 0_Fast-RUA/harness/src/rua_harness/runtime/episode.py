@@ -281,10 +281,12 @@ class Episode:
                 self.end = "time_limit"
                 return
             if self.actions and self.actions.stalled:
-                # No hidden evaluator budget. End an unproductive cycle while
-                # the bridge is still live. Completion rechecks both hands.
-                self._final_posture("no_progress")
-                self.finish = {"status": "keep_partial", "summary": "No new transfer evidence. Work unverified."}
+                # Invalid calls and empty searches alone must not move a hand.
+                # For actual motion, completion rechecks the load on both arms.
+                if ((self.session.step or 0) > (self.session.first.step or 0)
+                        and self._posture_checked_step != self.session.step):
+                    self._final_posture("no_progress")
+                self.finish = {"status": "keep_partial", "summary": "No new evidence. Work unverified."}
                 self.rec.event({"kind": "finish", **self.finish})
                 self.end = "no_progress"
                 return
