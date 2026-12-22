@@ -30,10 +30,10 @@ def _measure(host, target: Mask | Thing, *, cams="auto") -> Thing:
     return obj
 
 
-def measure_support(
+def observed_support(
     host, destination: Mask | Thing, *, inspect_arm: str | None = None, view_index: int = 0,
-) -> tuple[float, float, float]:
-    """Return world (x, y, top). Only an explicitly selected empty arm may move.
+) -> Thing:
+    """Return the verified object. Only an explicitly selected empty arm may move.
 
     Even a current Thing is remeasured through the host. A single camera can
     reuse the previous object's height, which is unsafe after a placement.
@@ -62,4 +62,9 @@ def measure_support(
     goal = tuple(map(float, (*obj.center[:2], obj.top)))
     host.log(dict(kind="support_measurement", seq=obj.seq, arm=inspect_arm, target=obj.id,
                   support=goal, views=obj.views, err_mm=obj.err_mm, **metrics))
-    return goal
+    return obj
+
+
+def measure_support(host, destination, *, inspect_arm=None, view_index=0) -> tuple[float, float, float]:
+    obj = observed_support(host, destination, inspect_arm=inspect_arm, view_index=view_index)
+    return tuple(map(float, (*obj.center[:2], obj.top)))

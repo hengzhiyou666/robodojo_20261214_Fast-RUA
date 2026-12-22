@@ -238,7 +238,7 @@ class RobotHost:
         if self.scene is None:
             return []
         solids = []
-        for t in self.scene.things():
+        for t in getattr(self.scene, "obstacle_things", self.scene.things)():
             if not t.found or t.center_xyz is None or t.size is None or t.top is None or t.on.startswith("held"):
                 continue
             length, width, height = (float(v) for v in t.size)

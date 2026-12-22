@@ -11,7 +11,10 @@ import subprocess
 import sys
 import time
 
-from run_pickup import BENCH, FAST, H, local_services, preflight, stop
+if __package__:
+    from .run_pickup import BENCH, FAST, H, add_model_argument, local_services, model_tag, preflight, stop
+else:
+    from run_pickup import BENCH, FAST, H, add_model_argument, local_services, model_tag, preflight, stop
 
 TASKS = ("general_pickup", "stack_blocks_by_language", "stack_blocks", "stack_bowls",
          "swap_blocks", "cover_blocks")
@@ -108,7 +111,8 @@ def run_task(a, task, layout, out, env, services, pids):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tasks", choices=TASKS, nargs="+", default=TASKS)
+    add_model_argument(parser)
+    parser.add_argument("--tasks", choices=(*TASKS, "hang_mugs"), nargs="+", default=TASKS)
     parser.add_argument("--layouts", nargs="+", type=int, default=LAYOUTS)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--managed-context", action="store_true",
@@ -134,9 +138,11 @@ def main():
         wins = 0
         for scene in scenes:
             wait_for_ram()
-            out = FAST / "runs" / f"sweep4b_{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
+            out = FAST / "runs" / f"sweep4b_{model_tag(a)}_{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
             out.mkdir(parents=True)
-            (out / "plan.json").write_text(json.dumps({"seed": a.seed, "tasks": {task: [scene]}}, indent=2))
+            (out / "plan.json").write_text(json.dumps({"model": a.model, "seed": a.seed,
+                                                       "adapter": str(a.adapter) if a.adapter else None,
+                                                       "tasks": {task: [scene]}}, indent=2))
             model_env = {"PYTORCH_ALLOC_CONF": "garbage_collection_threshold:0.35,expandable_segments:True"}
             with local_services(a, out, model_env=model_env,
                                 sam3_args=("--cache-images", "8", "--slack-mb", "64")) as (env, services):

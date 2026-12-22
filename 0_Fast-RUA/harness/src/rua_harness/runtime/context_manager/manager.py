@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from collections import Counter
+import re
 
 from ..conversation import Conversation
+from ..tool_feedback import correction
 from .budget import TokenBudget
 from .history import omit_rejected_calls, project
 from .task_progress import TaskProgressManager
@@ -20,25 +22,73 @@ def _clip_old_output(text: str) -> str:
     return text[:560] + "\n[older output shortened]\n" + text[-560:]
 
 
+def _allowed_example(section, tools, paused):
+    """Use the same live schema checks as the executor, including arm and ID enums."""
+    if "<tool_call>" not in section:
+        return True
+    call = re.search(r"<function=(\w+)>\s*(.*?)</function>", section, re.S)
+    if call is None or call[1] in paused:
+        return False
+    args = dict(re.findall(r"<parameter=(\w+)>\s*([^<>]+?)\s*</parameter>", call[2]))
+    return not correction(call[1], args, tools)
+
+
+def _capabilities(tools):
+    """Match the managed card's tool, tool.field and tool.field.choice conditions."""
+    available = set()
+    for item in tools:
+        fn = item["function"]
+        name = fn["name"]
+        available.add(name)
+        for key, spec in fn.get("parameters", {}).get("properties", {}).items():
+            available.add(f"{name}.{key}")
+            available.update(f"{name}.{key}.{choice}" for choice in spec.get("enum", ()))
+    return available
+
+
 def _current_policy(system, priorities, recovery, tools, paused):
-    """Hide examples for paused actions without changing the saved prompt."""
-    options = ""
-    if tools and paused:
-        names = [item["function"]["name"] for item in tools]
-        options = "This turn choose only from " + ", ".join(names) + "."
-        # Each independent example has its own level-three heading.
+    """Render the current request only. Each 'when' guards one Markdown paragraph."""
+    active = [t for t in tools if t["function"]["name"] not in paused]
+    available = _capabilities(active)
+    hidden = set(paused)
+    if tools or "<!-- when " in system:
         main, *examples = system.split("\n### ")
-        retained = [section for section in examples
-                    if not any(f"<function={name}>" in section for name in paused)]
+        paragraphs = []
+        for block in main.split("\n\n"):
+            header, _, text = block.partition("\n")
+            rule = re.fullmatch(r"<!-- when ([\w. ]+) -->", header)
+            if rule:
+                conditions = rule[1].split()
+                hidden.update(key.split(".")[0] for key in conditions)
+                if available.isdisjoint(conditions):
+                    continue
+                block = text
+            paragraphs.append(block)
+        retained = [section for section in examples if _allowed_example(section, active, paused)]
+        main = "\n\n".join(paragraphs)
+        if not retained:
+            main = main.partition("\n## Independent examples\n")[0].rstrip()
         system = "\n### ".join([main, *retained])
-        lines = []
-        for line in priorities.splitlines():
-            label, separator, instruction = line.partition(") ")
-            if any(name in instruction for name in paused):
-                line = label + separator + "Check the load and choose an available tool."
-            lines.append(line)
-        priorities = "\n".join(lines)
-    guidance = "\n".join(t for t in (priorities, recovery, options) if t)
+        hidden.difference_update(available)
+
+    # State hints may outlive a temporary tool restriction. Preserve the hand
+    # state and independent advice, without suggesting a blocked operation.
+    def current_hints(hints):
+        for line in hints.splitlines():
+            arm = re.match(r"- (left|right) \(\w+\) ", line)
+            prefix = arm[0] if arm else ""
+            sentences = re.split(r"(?<=\.) +", line[len(prefix):])
+            advice = " ".join(sentence for sentence in sentences
+                              if hidden.isdisjoint(re.findall(r"\b\w+\b", sentence))
+                              and ("status=complete" not in sentence or "finish.status.complete" in available))
+            if prefix or advice:
+                yield (prefix + advice).rstrip()
+
+    lines = [*current_hints(priorities), *current_hints(recovery)]
+    if active and paused:
+        names = [item["function"]["name"] for item in active]
+        lines.append("This turn choose only from " + ", ".join(names) + ".")
+    guidance = "\n".join(lines)
     return system + ("\n\n" + guidance if guidance else ""), guidance
 
 
@@ -67,6 +117,14 @@ class ContextManager:
         self.dropped: set[int] = set()
         self.clipped_before = 0
         self.stats = {}
+
+    def for_decision(self, conversation: Conversation, actions, base_tools, *, remaining_turns=None):
+        """Build the same schema and system message for live and offline decisions."""
+        tools = actions.tools(base_tools)
+        messages = self.for_prompt(conversation, tools, recovery=actions.guidance,
+                                   transfer_hint=actions.transfer_hint, review_hint=actions.review_hint,
+                                   paused=actions.paused, remaining_turns=remaining_turns)
+        return tools, messages
 
     def for_prompt(self, conversation: Conversation, tools=(), *, recovery="", paused=(),
                    registered=None, remaining_turns=None, transfer_hint="", review_hint="") -> list[dict]:

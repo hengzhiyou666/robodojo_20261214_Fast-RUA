@@ -1,0 +1,32 @@
+# Dedicated managed RGB deployment. Launch via scripts/agent_submission.py.
+policy_name: RuaHarness
+protocol: ws
+host: 127.0.0.1
+port: 18700
+env_cfg_type: arx_x5
+action_type: joint
+eval_batch: false
+
+managed_context: true
+official_detail_only: true
+depth: false
+skills: false
+ladder: false
+script: ""
+api: openai
+api_base: http://127.0.0.1:18080/v1
+api_key_file: ""
+model: ""  # Required from the verified manifest, via RUA_HARNESS_MODEL.
+sam3_url: http://127.0.0.1:18300
+stream: false
+responses: false
+history_reasoning: false
+reasoning_effort: ""
+max_tokens: 8192
+context_window: 32768
+context_keep_turns: 3
+max_turns: 100
+budget_s: 5400
+images_max: 20
+images_low: 14
+motion: v2

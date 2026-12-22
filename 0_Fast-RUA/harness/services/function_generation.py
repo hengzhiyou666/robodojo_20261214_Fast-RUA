@@ -95,6 +95,20 @@ def one_function(config, encode, names=()):
     return cfg
 
 
+def managed_config(tokenizer, names):
+    """Use the same greedy decoding contract for both local Qwen3.5 checkpoints.
+
+    The original Qwen checkpoint need not ship a generation_config.json.
+    Resolve the chat stop tokens from each checkpoint's own vocabulary.
+    """
+    end = tokenizer.token_to_id("<|im_end|>")
+    pad = tokenizer.token_to_id("<|endoftext|>")
+    if end is None or pad is None:
+        raise ValueError("Expected Qwen chat end and padding tokens")
+    config = dict(eos_token_id=[end, pad], pad_token_id=pad, use_cache=True, do_sample=False)
+    return one_function(config, lambda s: tokenizer.encode(s, add_special_tokens=False).ids, names)
+
+
 if __name__ == "__main__":
     from tokenizers import Tokenizer
 
@@ -103,6 +117,5 @@ if __name__ == "__main__":
 
     model = Path(sys.argv[1])
     tokenizer = Tokenizer.from_file(str(model / "tokenizer.json"))
-    config = json.loads((model / "generation_config.json").read_text())
     names = [s["function"]["name"] for s in ObjectTools.schemas()] + ["python", "finish"]
-    print(json.dumps(one_function(config, lambda s: tokenizer.encode(s, add_special_tokens=False).ids, names)))
+    print(json.dumps(managed_config(tokenizer, names)))

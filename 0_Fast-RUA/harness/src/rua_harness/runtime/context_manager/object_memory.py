@@ -5,9 +5,40 @@ Only a current, unambiguous Thing can become an actionable source or support.
 """
 from __future__ import annotations
 
+from colorsys import rgb_to_hsv
 from dataclasses import dataclass
 from math import dist
 import re
+
+import numpy as np
+
+
+def _solid_color(snap, obj):
+    """A coarse appearance cue from this public outline. Abstain near color boundaries."""
+    mask = getattr(obj, "masks", {}).get("head")
+    pixels = getattr(mask, "pixels", None)
+    rgb = getattr(snap, "images", {}).get("head")
+    if (getattr(snap, "pictures_behind", 0) or getattr(obj, "warning", None)
+            or not isinstance(rgb, np.ndarray) or rgb.dtype != np.uint8 or rgb.ndim != 3 or rgb.shape[2] != 3
+            or not isinstance(pixels, np.ndarray) or pixels.dtype != bool or pixels.shape != rgb.shape[:2]
+            or mask.seq != snap.seq or getattr(mask, "robot_share", 0) > .1):
+        return None
+    values = rgb[pixels]
+    if len(values) < 64:
+        return None
+    sample = values[::max(1, len(values) // 512)].astype(float) / 255
+    median = np.median(sample, axis=0)
+    hue, sat, value = rgb_to_hsv(*median)
+    if sat < .55 or value < .35 or np.mean(np.max(abs(sample - median), axis=1) < .19) < .85:
+        return None
+    angle = 360 * hue
+    if angle < 10 or angle > 350:
+        return "red"
+    for low, high, name in ((20, 45, "orange"), (52, 68, "yellow"), (96, 150, "green"),
+                            (171, 185, "cyan"), (210, 248, "blue"), (266, 285, "purple")):
+        if low <= angle <= high:
+            return name
+    return None
 
 
 def common_support_goal(instruction):
@@ -39,6 +70,31 @@ class Footprint:
         return dist(self.xy, other.xy) <= min(self.radius, other.radius)
 
 
+def _same_outline(first, second):
+    """A fragment of a larger outline must agree in all shared views.
+
+    Use only current masks. A conflicting wrist view takes precedence over
+    apparent overlap in the head image. Never retain image data in memory.
+    """
+    left, right = getattr(first, "masks", {}), getattr(second, "masks", {})
+    common = left.keys() & right.keys()
+    if "head" not in common:
+        return False
+    for cam in common:
+        a, b = left[cam], right[cam]
+        p, q = getattr(a, "pixels", None), getattr(b, "pixels", None)
+        if (getattr(a, "seq", None) is None or a.seq != getattr(b, "seq", None)
+                or a.seq != getattr(first, "seq", None) or b.seq != getattr(second, "seq", None)
+                or getattr(a, "frame_id", "") != getattr(b, "frame_id", "")
+                or not all(isinstance(v, np.ndarray) and v.ndim == 2 and v.dtype == bool for v in (p, q))
+                or p.shape != q.shape):
+            return False
+        smaller = min(np.count_nonzero(p), np.count_nonzero(q))
+        if not smaller or np.count_nonzero(p & q) < .85 * smaller:
+            return False
+    return True
+
+
 class ObjectMemory:
     """Associate stationary objects by footprint across head and wrist views.
 
@@ -51,12 +107,18 @@ class ObjectMemory:
         self._tracks: dict[int, Footprint] = {}
         self._aliases: dict[int, int] = {}
         self._members: set[int] = set()
+        self._replacements: dict[int, tuple[int, int]] = {}
+        self._placed_as: dict[int, int] = {}
+        self._colors: dict[int, str] = {}
+        self._disputed_colors = set()
+        self._color_hints = ""
         self._anchor: Footprint | None = None
         self._last_support = None
         self._pending = None
         self._current = {}
         self._next = 0
         self.support_ids = ()
+        self.fragments = ()
         self.destination = None
         self.sources = ()
         self.rechecked = False
@@ -71,6 +133,69 @@ class ObjectMemory:
     @property
     def pending(self):
         return bool(self._tracks.keys() - self._members)
+
+    @property
+    def member_count(self):
+        """Distinct known tracks transferred to the same site, including its base."""
+        return len(self._members)
+
+    def note_replacements(self, missing, current, searched):
+        """Credit a unique re-detection only when a later release uses that new ID.
+
+        Never make the old handle actionable. A local crop, two competing
+        outlines, or a still-missing track cannot resolve the old omission.
+        """
+        for old in tuple(self._replacements):
+            if old not in missing:
+                del self._replacements[old]
+        if not searched:
+            return
+        for old in missing:
+            track = self._aliases.get(old)
+            if track is None or track in self._members:
+                continue
+            matches = [i for i, t in self._current.items() if t == track]
+            self._replacements.pop(old, None)
+            if len(matches) == 1 and matches[0] in searched:
+                key = matches[0]
+                obj = current[key]
+                if (not getattr(obj, "warning", None) and
+                        self._tracks[track].matches(Footprint.read(obj))):
+                    self._replacements[old] = (track, key)
+
+    def unresolved(self, missing):
+        """Completion accounting only. Missing IDs remain blocked on every motion path."""
+        return {i for i in missing if i not in self._replacements or not self._accounted(i)}
+
+    def _accounted(self, old):
+        track, key = self._replacements[old]
+        return (track in self._members and track not in self._disputed_colors and self._placed_as.get(track) == key
+                and self._aliases.get(old) == self._aliases.get(key) == track)
+
+    def observe_colors(self, snap, current, missing):
+        """Remember independent items only. A merged stack must not recolor its base."""
+        for key in self.sources:
+            track = self._current[key]
+            if track in self._disputed_colors:
+                continue
+            color = _solid_color(snap, current[key])
+            if color and self._colors.setdefault(track, color) != color:
+                self._disputed_colors.add(track)
+                self._colors.pop(track, None)
+        hints = []
+        for key in sorted(missing)[:4]:
+            if color := self._colors.get(self._aliases.get(key)):
+                hints.append(f"Search only: missing #{key} previously appeared {color}.")
+        self._color_hints = " ".join(hints)
+
+    def order_conflict(self, constraints):
+        """Only contradict an explicit vertical order with a distinct requested color."""
+        order = constraints.color_order
+        if not self.active or constraints.top_first is None or len(order) != len(self._placed_as):
+            return False
+        expected = order[::-1] if constraints.top_first else order
+        return any(self._colors.get(t) in order and self._colors[t] != color
+                   for t, color in zip(self._placed_as, expected))
 
     @property
     def evidence(self):
@@ -92,7 +217,7 @@ class ObjectMemory:
     def _release(self, event):
         self._pending = None
         self.rechecked = self.alternate = False
-        if event.target is None or event.source is None:
+        if event.target is None or event.source is None or event.target == event.source:
             # A local recovery release gives no evidence of a new group.
             self.repair = True
             return
@@ -105,19 +230,37 @@ class ObjectMemory:
                 self.repair = True
                 return
             self._members.clear()
+            self._placed_as.clear()
+            self._members.add(self._aliases[event.target])
+            self._placed_as[self._aliases[event.target]] = event.target
             prior = support
         self._anchor = Footprint(event.xy, prior.radius)
         self._last_support = event.target
         self.repair = False
-        for key in (event.source, event.target):
-            track = self._aliases.get(key)
-            if track is not None:
-                self._members.add(track)
+        # The support may be renumbered after each release. Reusing the ID
+        # of an occluded independent object must never consume its track.
+        source = self._aliases.get(event.source)
+        if source is not None:
+            self._members.add(source)
+            self._placed_as[source] = event.source
+
+    def _fragments(self, current, areas):
+        """Withhold overlapping IDs without removing any previously known pending track."""
+        if not self.support_ids:
+            return ()
+        fragments = []
+        for key, area in areas.items():
+            if key in self.support_ids:
+                continue
+            if any(dist(area.xy, areas[i].xy) <= area.radius + areas[i].radius
+                   and _same_outline(current[key], current[i]) for i in self.support_ids):
+                fragments.append(key)
+        return tuple(sorted(fragments))
 
     def _associate(self, footprints, *, survey):
         self._current = {}
         for key, area in footprints.items():
-            if key in self.support_ids:
+            if key in self.support_ids or key in self.fragments:
                 continue
             # The same label or recycled detector ID alone never matches a track.
             choices = [t for t, old in self._tracks.items()
@@ -131,6 +274,7 @@ class ObjectMemory:
                 if previous in self._members and key != self._last_support:
                     # A previously placed item visible separately can be retried.
                     self._members.remove(previous)
+                    self._placed_as.pop(previous, None)
                     track = previous
                     self._tracks[track] = area
                 elif previous in self._tracks and previous not in self._members:
@@ -159,9 +303,12 @@ class ObjectMemory:
         areas = {i: Footprint.read(obj) for i, obj in current.items()}
         self.support_ids = tuple(sorted(i for i, area in areas.items() if self._anchor and
                                       dist(self._anchor.xy, area.xy) <= max(area.radius, self._anchor.radius)))
+        self.fragments = self._fragments(current, areas)
+        if self._last_support not in self.support_ids:
+            self.rechecked = False
         if verified in self.support_ids:
             self._last_support = verified
-            self.rechecked = True
+            self.rechecked = not repair
             if repair:
                 self.repair = True
                 self._pending = None
@@ -178,13 +325,22 @@ class ObjectMemory:
             self.select(self.sources[0])
 
     def render(self):
-        if not self.enabled or not self._anchor:
+        if not self.enabled:
             return ""
+        if not self._anchor:
+            return self._color_hints
         if self.repair:
             return "Group needs correction. Re-identify the objects and verify the result."
         status = "location rechecked" if self.rechecked else "awaiting review"
         lines = [f"One intended group ({status}). Overlapping support outlines {list(self.support_ids)} "
                  "are not separate sources."]
+        if self._color_hints:
+            lines.append(self._color_hints)
+        if self._placed_as and all(t in self._colors for t in self._placed_as):
+            history = ", ".join(self._colors[t] for t in self._placed_as)
+            lines.append(f"Pre-move RGB colors of base then releases: {history}. Check the current views.")
+        if self.fragments:
+            lines.append(f"Additional outlines {list(self.fragments)} overlap the same group. Check the views.")
         if self.carrying:
             lines.append("Preserve the active grasp and its measured placement goal.")
         elif self.sources and self.destination:

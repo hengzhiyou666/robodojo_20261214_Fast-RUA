@@ -82,9 +82,9 @@ def _path(rig, thing, destination, pre, pad, angles, min_lift_m):
 
 
 def plan_pinch(host, arm: str, thing: Thing, destination: XYZ | None, *,
-               evidence_provider=None, min_lift_m=0.) -> Plan:
+               evidence_provider=None, min_lift_m=0., support=None, accept_path=None) -> Plan:
     """Check opposed contacts and local obstacles, then run standard path preflight."""
-    rig, driver = host.rig, host.driver
+    rig, driver = (support.rig if support is not None else host.rig), host.driver
     if (arm not in rig.arms or not thing.found or not thing.size or thing.center_xyz is None
             or thing.top is None or thing.err_mm is None
             or not np.isfinite([*thing.size, *thing.center_xyz, thing.top, thing.err_mm]).all()
@@ -105,7 +105,7 @@ def plan_pinch(host, arm: str, thing: Thing, destination: XYZ | None, *,
         raise ValueError("No reliable exterior pinch. Required opening exceeds the usable gap.")
     if destination is not None:
         if (np.shape(destination) != (3,) or not np.isfinite(destination).all()
-                or destination[2] < rig.table_z):
+                or destination[2] < host.rig.table_z):
             raise ValueError("Supply a finite support point on or above the table.")
         if math.dist(destination[:2], thing.center[:2]) < max(thing.size[:2]) / 2:
             raise ValueError("Source and destination overlap.")
@@ -140,16 +140,26 @@ def plan_pinch(host, arm: str, thing: Thing, destination: XYZ | None, *,
         if evidence is not None and not evidence.clear(path.pre, path.grasp, rot):
             rejected["background"] += 1
             continue
-        if not _reachable(chain, q, obstacles, path):
+        if not _reachable(chain, q, obstacles, path, support=support):
             rejected["path"] += 1
+            continue
+        if accept_path is not None and not accept_path(path):
+            rejected["placement"] += 1
             continue
         record(selected=kind, score=float(score), overlap_m=contact.overlap,
                clearance_m=contact.clearance, lift_m=path.lift[2] - path.grasp[2])
         return path
     record(selected=None)
+    if rejected["placement"]:
+        raise ValueError("No reachable pinch also satisfies the requested placement path.")
+    if rejected["background"]:
+        message = "Background points overlap the planned finger motion. Review the wrist and head views "
+        if rejected["path"]:
+            message = "Some poses fail the arm path check and others intersect background points. " \
+                      "Review the wrist and head views "
+        raise ValueError(message + "for a separate object at the target edge. Use another viewing angle "
+                         "or an empty arm before retrying.")
     if rejected["path"]:
         raise ValueError("No reachable collision-free pinch and lift. Try another empty arm or waypoint.")
-    if rejected["background"]:
-        raise ValueError("Pinch approach or closure obstructed. Recheck nearby objects.")
     raise ValueError("No reliable exterior pinch after contact and clearance checks. "
                      f"Rejections: {dict(rejected)}. Change the wrist view.")

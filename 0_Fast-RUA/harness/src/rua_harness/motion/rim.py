@@ -114,11 +114,33 @@ def _candidates(rig, source, destination):
                 yield Plan((x, y, pre_z), (x, y, z), (x, y, lift_z), angles, above, place)
 
 
-def _reachable(chain, q, other_points, candidate):
-    rotation = rotation_of(*candidate.angles)
+def _arm_state(host, arm):
+    driver = host.driver
+    chain = driver.chains[arm]
+    other = next(a for a in host.rig.arms if a != arm)
+    readings = driver.now.arms
+    q, other_q = readings[arm].joints, readings[other].joints
+    if not np.isfinite(q).all() or not np.isfinite(other_q).all():
+        raise ValueError("Check both arm positions before moving.")
+    other_points = link_points(driver.chains[other], other_q)
+    if arm_gap(link_points(chain, q), other_points) < _ARM_GAP:
+        raise ValueError("Separate the arms before moving.")
+    return chain, q, other_points
+
+
+def _reachable(chain, q, other_points, candidate, *, support=None):
     points = [candidate.pre, candidate.grasp, candidate.lift]
     if candidate.place is not None:
         points.extend([candidate.above, candidate.place, candidate.above])
+    return _reachable_points(chain, q, other_points, points, rotation_of(*candidate.angles), support=support)
+
+
+def placement_reachable(host, arm, points, rotation, *, support=None):
+    """Check only the remaining transfer and open-hand retreat from the live joints."""
+    return _reachable_points(*_arm_state(host, arm), points, rotation, support=support)
+
+
+def _reachable_points(chain, q, other_points, points, rotation, *, support):
     # Triangle inequality on the URDF chain rejects distant destinations
     # before running IK at the source.
     limit = sum(np.linalg.norm(j.origin[:3, 3]) for j in chain.joints)
@@ -138,7 +160,8 @@ def _reachable(chain, q, other_points, candidate):
         # Check actual solved joint targets. The IK centre-line test alone
         # cannot see a single lowered finger during approach or retreat.
         waypoints = ik.actions_for(path, ik.SPEEDS["v1"])
-        if not path_clears_table(chain, [q, *waypoints]):
+        samples = [q, *waypoints]
+        if not path_clears_table(chain, samples) or (support is not None and not support.clear(chain, samples)):
             return False
         for waypoint in waypoints:
             if arm_gap(link_points(chain, waypoint), other_points) < _ARM_GAP:
@@ -152,26 +175,24 @@ def _reachable(chain, q, other_points, candidate):
 
 
 def plan(host, arm: str, source: Rim, destination: XYZ | None, *,
-         score: Callable[[list[XYZ]], list[float]] | None = None, min_lift_m: float = 0.) -> Plan:
+         score: Callable[[list[XYZ]], list[float]] | None = None, min_lift_m: float = 0.,
+         support=None, accept_path=None) -> Plan:
     """Find one feasible plan without moving. Destination is the support
     beneath the vessel centre. Higher optional scores favour a contact, but
     can never override clearance or path checks.
     """
-    rig, driver = host.rig, host.driver
+    rig = support.rig if support is not None else host.rig
+    if getattr(source, "support_z", None) != (rig.table_z if support is not None else None):
+        raise ValueError("Missing or inconsistent verified source support.")
     if arm not in rig.arms:
         raise ValueError("Unknown arm.")
     if (not np.isfinite([source.x, source.y, source.radius, source.top]).all()
             or source.radius <= 0 or source.top <= rig.table_z):
         raise ValueError("Invalid rim geometry.")
     if destination is not None and (len(destination) != 3 or not np.isfinite(destination).all()
-                                    or destination[2] < rig.table_z):
+                                    or destination[2] < host.rig.table_z):
         raise ValueError("Expected a finite support point on or above the table.")
-    chain = driver.chains[arm]
-    other = next(a for a in rig.arms if a != arm)
-    q = driver.now.arms[arm].joints
-    other_points = link_points(driver.chains[other], driver.now.arms[other].joints)
-    if arm_gap(link_points(chain, q), other_points) < _ARM_GAP:
-        raise ValueError("Separate the arms before approaching the rim.")
+    chain, q, other_points = _arm_state(host, arm)
     candidates = [with_lift(p, min_lift_m) for p in _candidates(rig, source, destination)]
     if not candidates:
         raise ValueError("Too little clearance for a deep pinch with the open fingers.")
@@ -210,6 +231,7 @@ def plan(host, arm: str, source: Rim, destination: XYZ | None, *,
                 + 0.005 * (p.angles[0] - preferred) - 0.06 * scores.get(p.grasp, 0.))
 
     for candidate in sorted(candidates, key=cost):
-        if _reachable(chain, q, other_points, candidate):
+        if (_reachable(chain, q, other_points, candidate, support=support)
+                and (accept_path is None or accept_path(candidate))):
             return candidate
     raise ValueError("No clear, straight rim approach and carry. Try repositioning the arm.")

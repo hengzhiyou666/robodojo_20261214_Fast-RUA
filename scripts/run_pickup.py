@@ -27,19 +27,88 @@ V = H / ".venvs"
 XPL = BENCH / "XPolicyLab"
 LINK = XPL / "policy/RuaHarness"
 TARGET = H / "xpolicylab/RuaHarness"
-MODEL = ROOT / "1_models/Fast-RUA-4B-SFT"
+DEFAULT_MODEL = "fast-rua-4b"
+MODELS = {
+    DEFAULT_MODEL: ROOT / "1_models/Fast-RUA-4B-SFT",
+    "qwen3.5-4b": ROOT / "1_models/Qwen3.5-4B",
+}
+MODEL = MODELS[DEFAULT_MODEL]  # Legacy RoboLab launcher imports this constant.
 SAM = H / "checkpoints/sam3.pt"
 SIM = ROOT / "runtime/.venv-isaac"
 HTTP = build_opener(ProxyHandler({}))
 
 
+def add_model_argument(parser):
+    parser.add_argument("--model", choices=MODELS, default=DEFAULT_MODEL,
+                        help="Local BF16 decision model (default: %(default)s)")
+    parser.add_argument("--adapter", type=Path, help="Local PEFT LoRA directory for managed inference")
+
+
+def model_path(a):
+    return MODELS[getattr(a, "model", DEFAULT_MODEL)]
+
+
+def model_tag(a):
+    tag = getattr(a, "model", DEFAULT_MODEL).replace("-", "_").replace(".", "_")
+    return tag + "_lora" if getattr(a, "adapter", None) else tag
+
+
+def check_weights(model):
+    """Check the file index and payload lengths without loading weights into RAM."""
+    index = model / "model.safetensors.index.json"
+    single = model / "model.safetensors"
+    expected = {}
+    if not single.is_file() and index.is_file():
+        try:
+            mapping = json.loads(index.read_text())["weight_map"]
+            if not isinstance(mapping, dict) or not mapping:
+                raise ValueError("empty or invalid weight map")
+            for key, name in mapping.items():
+                if Path(name).name != name or not name.endswith(".safetensors"):
+                    raise ValueError("invalid shard name")
+                expected.setdefault(model / name, set()).add(key)
+        except (TypeError, KeyError, ValueError) as exc:
+            raise RuntimeError(f"Invalid weight index {index}: {exc}") from exc
+    for path, keys in (expected or {single: set()}).items():
+        if not path.is_file():
+            raise RuntimeError(f"Missing model weights: {path}")
+        try:
+            with path.open("rb") as stream:
+                length = int.from_bytes(stream.read(8), "little")
+                if not 0 < length <= 100_000_000:
+                    raise ValueError("invalid header length")
+                tensors = json.loads(stream.read(length))
+            tensors.pop("__metadata__", None)
+            if not tensors or keys - tensors.keys():
+                raise ValueError("missing tensors")
+            end = max(t["data_offsets"][1] for t in tensors.values())
+            if end + 8 + length != path.stat().st_size:
+                raise ValueError("incomplete tensor data")
+        except (TypeError, KeyError, ValueError, IndexError, AttributeError) as exc:
+            raise RuntimeError(f"Invalid model weights {path}: {exc}") from exc
+
+
 def preflight(a):
+    if getattr(a, "local_instruction", False) and not a.managed_context:
+        raise RuntimeError("--local-instruction requires --managed-context")
+    model = model_path(a)
+    check_weights(model)
+    if getattr(a, "adapter", None):
+        if not a.managed_context:
+            raise RuntimeError("--adapter requires --managed-context")
+        a.adapter = a.adapter.resolve()
+        config = json.loads((a.adapter / "adapter_config.json").read_text())
+        if config.get("peft_type") != "LORA" or Path(config.get("base_model_name_or_path", "")).resolve() != model.resolve():
+            raise RuntimeError(f"LoRA adapter does not match {model}: {a.adapter}")
+        if not (a.adapter / "adapter_model.safetensors").is_file():
+            raise RuntimeError(f"Missing adapter weights in {a.adapter}")
     paths = [
         V / "model-server/bin/python", V / "sam3/bin/python", V / "robodojo-policy/bin/python",
         V / "sam3-src/sam3/model_builder.py", SIM / "bin/python", ROOT / "runtime/activate.sh",
         XPL / "setup_policy_server.py", BENCH / "third_party/IsaacLab/source/isaaclab/setup.py",
         BENCH / "third_party/curobo/pyproject.toml", TARGET / "model.py",
-        MODEL / "model.safetensors", MODEL / "config.json", MODEL / "tokenizer.json", SAM,
+        model / "config.json", model / "tokenizer.json", model / "tokenizer_config.json",
+        model / "chat_template.jinja", SAM,
         BENCH / f"Assets/Eval_Layout/RoboDojo/arx_x5/{a.seed}/{a.task}_{a.layout}.json",
         BENCH / "Assets/Robots/x5/curobo.yml",
     ]
@@ -61,7 +130,7 @@ def preflight(a):
         raise RuntimeError("Review the Isaac Sim EULA first. See README for the opt-in step.")
     if not (a.check or a.services_only or a.headless or os.getenv("DISPLAY")):
         raise RuntimeError("未检测到桌面显示器。请在图形桌面的终端运行，或加 --headless 使用无窗口模式。")
-    print(f"[检查通过] {a.task}  ·  种子 {a.seed}  ·  布局 {a.layout}", flush=True)
+    print(f"[检查通过] {a.task}  ·  种子 {a.seed}  ·  布局 {a.layout}  ·  {model.name}", flush=True)
 
 
 def stop(proc):
@@ -85,7 +154,11 @@ def local_services(a, out, *, model_env=None, sam3_args=()):
         LINK.symlink_to(os.path.relpath(TARGET, LINK.parent), target_is_directory=True)
     section("启动模型服务")
     print("[运行目录]", out, flush=True)
-    print("[加载] Fast-RUA-4B-SFT（Qwen3.5）和 SAM3…", flush=True)
+    model = model_path(a)
+    print(f"[加载] {model.name} 和 SAM3…", flush=True)
+    adapter = getattr(a, "adapter", None)
+    if adapter:
+        print(f"[LoRA] {adapter}", flush=True)
     env = os.environ.copy()
     for key in list(env):
         if key.startswith("RUA_HARNESS_") or key.lower() in {
@@ -96,6 +169,7 @@ def local_services(a, out, *, model_env=None, sam3_args=()):
     env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1",
                HF_HUB_DISABLE_TELEMETRY="1", RUA_HARNESS_ENV=str(ROOT / "scripts/env.sh"),
                RUA_HARNESS_RESULT_DIR=str(out / "results"), ROBODOJO_RUN_ID=out.name,
+               MODEL_PATH=str(model), RUA_HARNESS_MODEL=str(model),
                HEADLESS="1" if a.headless else "0", LIVESTREAM="0",
                MODEL_PORT=str(a.model_port), SAM3_PORT=str(a.sam3_port),
                TMPDIR=str(out / "tmp"), NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
@@ -103,9 +177,12 @@ def local_services(a, out, *, model_env=None, sam3_args=()):
     if getattr(a, "managed_context", False):
         server = [str(H / "services/managed_serve.py")]
         env["RUA_HARNESS_MANAGED_CONTEXT"] = "1"
+        if getattr(a, "local_instruction", False):
+            print("[本地诊断] 同时使用当局短指令和详细说明，本局不可作为 Agent 赛道成绩。", flush=True)
+            env["RUA_HARNESS_LOCAL_INSTRUCTION"] = "1"
         env["RUA_HARNESS_LOCAL_TOOL_CONFIG"] = sp.check_output(
             [str(V / "model-server/bin/python"), "-IB", str(H / "services/function_generation.py"),
-             str(MODEL)], text=True, timeout=30).strip()
+             str(model)], text=True, timeout=30).strip()
         # Use the batched runner's cache settings to leave room for optional pose scoring.
         if not sam3_args:
             sam3_args = ("--cache-images", "8", "--slack-mb", "64")
@@ -114,7 +191,7 @@ def local_services(a, out, *, model_env=None, sam3_args=()):
     (out / "tmp").mkdir()
     services = [
         ("model-server", a.model_port, [*server, "serve",
-         str(MODEL), "--host", "127.0.0.1", "--port", str(a.model_port), "--device", "cuda:0",
+         str(model), "--host", "127.0.0.1", "--port", str(a.model_port), "--device", "cuda:0",
          "--dtype", "bfloat16", "--attn-implementation", "sdpa", "--reasoning", "off"]),
         ("sam3", a.sam3_port, [str(H / "services/sam3_server.py"), "--port", str(a.sam3_port),
          "--checkpoint", str(SAM), *sam3_args]),
@@ -127,6 +204,9 @@ def local_services(a, out, *, model_env=None, sam3_args=()):
             service_env = {**env, "CUDA_VISIBLE_DEVICES": str(a.gpu)}
             if label == "model-server" and model_env:
                 service_env.update(model_env)
+            if label == "model-server" and adapter:
+                service_env["RUA_HARNESS_MODEL_ADAPTER"] = str(adapter)
+                service_env["RUA_HARNESS_MODEL_ADAPTER_DEPS"] = str(ROOT / "sft_qwen35_4b/.smoke-deps")
             proc = sp.Popen([str(V / label / "bin/python"), "-IB", *args], cwd=FAST,
                             env=service_env, start_new_session=True,
                             stdout=log, stderr=sp.STDOUT, stdin=sp.DEVNULL)
@@ -140,7 +220,7 @@ def local_services(a, out, *, model_env=None, sam3_args=()):
                 try:
                     with HTTP.open(f"http://127.0.0.1:{port}/health", timeout=3) as resp:
                         if resp.status == 200:
-                            service = "Qwen" if label == "model-server" else "SAM3"
+                            service = model.name if label == "model-server" else "SAM3"
                             print(f"[就绪] {service}  ·  127.0.0.1:{port}", flush=True)
                             break
                 except (URLError, OSError):
@@ -154,7 +234,7 @@ def main(a):
     preflight(a)
     if a.check:
         return
-    name = f"fast_rua_4b_{a.task}_s{a.seed}_l{a.layout}_{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
+    name = f"{model_tag(a)}_{a.task}_s{a.seed}_l{a.layout}_{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
     out = FAST / "runs" / name
     out.mkdir(parents=True)
     with local_services(a, out) as (env, running), contextlib.ExitStack() as stack:
@@ -195,6 +275,7 @@ def main(a):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
+    add_model_argument(ap)
     ap.add_argument("--check", action="store_true", help="Check local paths and ports, then exit")
     ap.add_argument("--services-only", action="store_true", help="Load both models, probe health and exit")
     ap.add_argument("--record-trajectory", action="store_true",
@@ -205,6 +286,8 @@ if __name__ == "__main__":
     ap.add_argument("--layout", type=int, default=10)
     ap.add_argument("--managed-context", action="store_true",
                        help="Enable the shared RGB agent prompt, context manager and geometry tools")
+    ap.add_argument("--local-instruction", action="store_true",
+                    help="仅用于本地诊断，额外传递当局短指令。不可用于 Agent 打榜")
     ap.add_argument("--gpu", type=int, default=0)
     ap.add_argument("--model-port", type=int, default=18080)
     ap.add_argument("--sam3-port", type=int, default=18300)

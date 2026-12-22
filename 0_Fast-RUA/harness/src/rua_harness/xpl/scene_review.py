@@ -23,7 +23,10 @@ def _free(hand):
 class SceneReview:
     """A release is a search prior. Never elevate it to evidence of a stable placement."""
 
-    def __init__(self):
+    def __init__(self, host=None):
+        self._host = host
+        self._missing = {}
+        self.accounted = set()  # Superseded handles for display only. Never authorizes motion.
         self.queries = []
         self.ambiguous = set()
         self.release = None
@@ -33,6 +36,29 @@ class SceneReview:
         self.occlusion = None
         self.auto_views = 0
         self.scan_ids = None
+
+    @property
+    def missing_ids(self):
+        # The live scene also sees measurements made by the Python worker
+        # and the motion planner. Simpler adapters report misses through us.
+        live = getattr(getattr(self._host, "scene", None), "missing_ids", None)
+        return live if isinstance(live, frozenset) else frozenset(self._missing)
+
+    def lost(self, previous):
+        """A footprint can reject an identity jump but can never command motion."""
+        self.survey_frame = None
+        if (previous.found and previous.center_xyz and previous.size
+                and all(map(_finite, (*previous.center_xyz, *previous.size))) and min(previous.size) > 0):
+            self._missing[previous.id] = (previous.center[:2], max(previous.size[:2]) / 2, previous.seq)
+        else:
+            self._missing.setdefault(previous.id, None)
+
+    def consistent(self, obj):
+        prior = self._missing.get(obj.id)
+        return prior is None or dist(prior[0], obj.center[:2]) <= prior[1]
+
+    def recovered(self, key):
+        self._missing.pop(key, None)
 
     def searched(self, text):
         self.scan_ids = None
@@ -60,16 +86,24 @@ class SceneReview:
         # A new lookup must establish which outlines remain visible at the
         # destination before either previous ID can be used as a source.
         self.ambiguous.update(i for i in (release["source"], release["target"]) if i is not None)
+        self.recovered(release["source"])
+        self.recovered(release["target"])
 
     def inventory(self, host):
         """Only report objects measured on this frame, separated by observed XY."""
         visible, near, elsewhere = [], [], []
+        missing = self.missing_ids
         for obj in host._things():
             if (obj.id in self.ambiguous or not obj.found or obj.center_xyz is None or not obj.size
                     or obj.seq != host.snap.seq or obj.step != host.snap.step or obj.on.startswith("held")
                     or len(obj.center_xyz) != 3 or len(obj.size) != 3
                     or not all(map(_finite, (*obj.center_xyz, *obj.size, obj.top))) or min(obj.size) <= 0):
                 continue
+            if obj.id in missing:
+                prior = self._missing.get(obj.id)
+                if not prior or obj.seq <= prior[2] or not self.consistent(obj):
+                    continue
+                self.recovered(obj.id)
             visible.append(obj.id)
             if self.release:
                 overlap = dist(obj.center[:2], self.release["xy"]) <= max(obj.size[:2]) / 2
@@ -83,13 +117,25 @@ class SceneReview:
 
     def context(self, host):
         current = self.frame == (host.snap.seq, host.snap.step)
-        if not self.release and not (current and self.notice):
+        if not self.release and not (current and self.notice) and not self.missing_ids:
             return []
         inv = self.inventory(host)
+        missing = self.missing_ids - self.ambiguous - self.accounted
         if self.current_scan(host) is not None:
             for key in ("visible_ids", "near_release", "elsewhere"):
                 inv[key] = [i for i in inv[key] if i in self.scan_ids]
         lines = []
+        if missing:
+            hints = []
+            for key in sorted(missing)[:4]:
+                region = ""
+                if prior := self._missing.get(key):
+                    (x, _), radius, _ = prior
+                    side = "left" if x < -radius else "right" if x > radius else "middle"
+                    region = f" (last seen {side})"
+                hints.append(f"#{key}{region}")
+            lines.append("Unconfirmed IDs: " + ", ".join(hints) +
+                         ". Reacquire required IDs with measure_object or find_objects. Never use an old pose.")
         if self.release:
             last = self.release
             lines.append(f"Last release: source_id={last['source']} intended support_id={last['target']}. "

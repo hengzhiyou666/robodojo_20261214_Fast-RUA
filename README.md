@@ -109,7 +109,31 @@ python3 scripts/run_pickup.py --headless
 
 给单场或批量命令加 `--managed-context` 可启用单局状态、图片与 Token 预算、完整轮次归档、结构化物体操作、抓取几何检查、夹持状态保护和决策循环检测。传入支承对象时，抓取前会复测目标中心和顶部高度。只接收本局官方详细说明和经过过滤的观测，默认基线不变。抓取工具优先使用 35° 腕部斜拍，独立检查桌面净空和夹持深度。启用目标与背景点云评分需另装 DA3 和 GraspGenX。详见[使用说明、几何假设与评测边界](0_Fast-RUA/docs/managed_context.md)。
 
-## 批量评测 6 个任务
+### 切换决策模型
+
+单局和批量入口都支持 `--model`。默认使用 `fast-rua-4b`，也可以选择 `qwen3.5-4b`。前者读取 `1_models/Fast-RUA-4B-SFT`，后者读取 `1_models/Qwen3.5-4B`。原版可从 [Qwen 官方仓库](https://modelscope.cn/models/Qwen/Qwen3.5-4B) 获取，保留分片索引、所有权重分片、分词器、聊天模板和图像处理配置。权重目录不进入 Git。
+
+两种模型均通过本地 Transformers 服务按 BF16 加载，关闭思考模式。在 `--managed-context` 下，两者使用同一份系统提示和工具清单生成逻辑，按各自分词器构造工具名约束，采用贪婪解码。先用以下命令检查文件与端口，不启动仿真。
+
+```bash
+python3 scripts/run_pickup.py --managed-context --headless --model fast-rua-4b --check
+python3 scripts/run_pickup.py --managed-context --headless --model qwen3.5-4b --check
+```
+
+要检查正在运行的托管模型服务，可用 `scripts/check_decision_model.py` 传入 `--model-path`、`--port` 和输出文件 `--output`。它发送两张合成图像，记录识色搜索与遮挡恢复的工具选择，不执行机器人动作。
+
+### 七项任务的单次对照
+
+以下命令每种模型各跑七局，固定种子 0、布局 10。每个任务只运行一次，不能从单个布局估计稳定成功率。冻结两套配置后分别记录结果，遵守 [RoboDojo 评测规则](https://robodojo-benchmark.com/leaderboard/agent-rule#no-task-specific-iteration)，评测反馈不用于选择参赛模型或修改策略。
+
+```bash
+for model in qwen3.5-4b fast-rua-4b; do
+    python3 scripts/benchmark_4b.py --managed-context --model "$model" --seed 0 --layouts 10 \
+        --tasks general_pickup stack_blocks_by_language stack_blocks stack_bowls swap_blocks cover_blocks hang_mugs
+done
+```
+
+## 默认批量评测 6 个任务
 
 在空闲的单卡上运行。评测采用与单场相同的 4B 权重、SAM3、推理设置和任务判定，每场单独启动无窗口仿真、模型和 SAM3。下一场启动前，脚本会检查上一场的 GPU 进程是否已退出，并打印当前可用显存。批量脚本会让模型进程更积极地回收显存缓存，给切换场景预留空间。
 

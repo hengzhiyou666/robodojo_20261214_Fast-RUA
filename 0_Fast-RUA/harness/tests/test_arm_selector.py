@@ -11,6 +11,7 @@ from rua_harness.motion.chain import arm_chain
 from rua_harness.motion.driver import Driver
 from rua_harness.motion.rig import ROBODOJO
 from rua_harness.robot.results import Thing
+from rua_harness.runtime.task_constraints import TaskConstraints
 from rua_harness.state import ArmReading, Snapshot
 from rua_harness.vision.cameras import cameras_for
 from rua_harness.xpl.arm_selector import ArmSelector
@@ -96,6 +97,36 @@ class TestArmSelector(TestCase):
         self.assertEqual(event["candidates"]["right"]["excluded"], "retry_limit")
         self.assertEqual(self.select(source, inspect=True), "right")
         self.assertEqual(self.state.snapshot(), before)
+
+    def test_failed_transfer_prefers_other_free_arm_and_preserves_intent(self):
+        source, support = measured(.12), measured(-.02, ident=22)
+        self.assertEqual(self.select(source, support), "right")
+        key = self.state.attempt("pick_object", "right", source, support, "rim")
+        self.state.failed("pick_object", "right", key, ValueError("No clear approach and carry"))
+        self.state.succeeded("right", "side_view")
+        shifted = measured(.13)
+        self.assertEqual(self.select(shifted, support), "left")
+        self.assertEqual(self.select(shifted, inspect=True), "right")
+        self.assertEqual(self.select(shifted, measured(.04, ident=23)), "right")
+        with self.assertRaisesRegex(CallFailed, "destination_id"):
+            self.select(shifted)
+        with self.assertRaisesRegex(CallFailed, "destination_id"):
+            self.state.attempt("rim_pick", "left", replace(source, id=101), None, "rim")
+        self.assertEqual(self.select(measured(.22, ident=12)), "right")
+        self.hands["left"].holding = True
+        self.assertEqual(self.select(source, support), "right")
+        success = self.state.attempt("pick_and_place", "right", source, support, "rim")
+        self.state.succeeded("right", "pick_and_place", key=success)
+        self.assertEqual(self.select(source), "right")
+
+    def test_inspection_errors_and_hold_objectives_do_not_force_a_transfer(self):
+        source, support = measured(.12), measured(-.02, ident=22)
+        key = self.state.attempt("pick_object", "right", source, support, "rim")
+        self.state.failed("pick_object", "right", key, ValueError("Uncertain measurement"))
+        self.assertEqual(self.select(source), "right")
+        self.state.constraints = TaskConstraints(keep_holding=True)
+        self.state.failed("pick_object", "right", key, ValueError("Unreachable path"))
+        self.assertEqual(self.select(source), "right")
 
     def test_invalid_joint_feedback_rejected(self):
         self.host.snap.arms["left"].joints[1] = np.nan

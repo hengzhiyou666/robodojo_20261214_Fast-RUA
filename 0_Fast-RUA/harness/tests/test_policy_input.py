@@ -10,6 +10,9 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from rua_harness.motion.driver import EpisodeOver
+from rua_harness.runtime.context_manager.object_memory import common_support_goal
+from rua_harness.runtime.finish_requirements import finish_requirements
+from rua_harness.runtime.task_constraints import task_constraints
 from rua_harness.state import parse_obs
 from rua_harness.xpl.adapter import PolicyHost
 from rua_harness.xpl.bridge import WAIT
@@ -42,6 +45,7 @@ def observation():
 class PolicyInputTests(unittest.TestCase):
     def setUp(self):
         env = patch.dict(os.environ, {"RUA_HARNESS_MANAGED_CONTEXT": "0", "EVAL_ENV_TYPE": "",
+                                      "RUA_HARNESS_LOCAL_INSTRUCTION": "0",
                                       "RUA_HARNESS_TRAJECTORY_PATH": "", "HEADLESS": "1"})
         env.start()
         self.addCleanup(env.stop)
@@ -65,6 +69,44 @@ class PolicyInputTests(unittest.TestCase):
         np.testing.assert_array_equal(snap.head_camera["pose"], np.eye(4))
         self.assertIn("depth", raw["vision"]["cam_head"])
         self.assertEqual(raw["instruction"], "Other instruction")
+
+    def test_episode_instruction_survives_local_round_trip_only(self):
+        raw = observation()
+        short = "Stack pieces from bottom to top in the order of green, orange, and blue, then reset the robot arm."
+        detail = ("## Description\nFollow the bottom-to-top color order. Stack all pieces into one tower. "
+                  "Fully open both grippers and return both arms to their initial poses.\n## Scoring\n"
+                  "Color order: black, white.")
+        raw["instruction"] = short
+        raw["extra_info"]["detailed_instruction"] = detail
+        wire = deploy.policy_input.wire_observation(raw, pictures_behind=1, local_instruction=True)
+        self.assertEqual(wire["extra_info"], {"detailed_instruction": detail})
+        self.assertEqual(wire["instruction"], short)
+        self.assertEqual(policy_observation(wire, step=0)["instruction"], detail)
+        os.environ.update(RUA_HARNESS_LOCAL_INSTRUCTION="1", EVAL_ENV_TYPE="debug")
+        local = PolicyHost({"managed_context": True})
+        local.update_obs(wire)
+        goal = parse_obs(local.last_obs, 1).instruction
+        self.assertEqual(goal, short + "\n\n" + detail)
+        self.assertEqual(task_constraints(goal).color_order, ("green", "orange", "blue"))
+        self.assertTrue(common_support_goal(goal))
+        self.assertTrue(finish_requirements(goal).home)
+        self.assertTrue(finish_requirements(goal).open_grippers)
+        official = PolicyHost({"managed_context": True, "official_detail_only": True})
+        official.update_obs(wire)
+        self.assertEqual(official.last_obs["instruction"], detail)
+        self.assertFalse(deploy.policy_input.local_instruction_enabled(official.cfg))
+        self.assertFalse(task_constraints(official.last_obs["instruction"]).color_order)
+        local.reset()
+        local.update_obs({**wire, "instruction": "Color order: cyan, yellow"})
+        self.assertEqual(task_constraints(local.last_obs["instruction"]).color_order, ("cyan", "yellow"))
+
+    def test_local_instruction_is_optional_and_cannot_replace_detail(self):
+        for value in (None, " ", ["ignored"], {"secret": "ignored"}, DETAIL.strip()):
+            with self.subTest(value=value):
+                raw = {**observation(), "instruction": value}
+                self.assertEqual(policy_observation(raw, step=0, local_instruction=True)["instruction"], DETAIL)
+        with self.assertRaisesRegex(ValueError, "detailed_instruction"):
+            policy_observation({"instruction": "No fallback."}, step=0, local_instruction=True)
 
     def test_missing_detail_rejected_before_start_and_in_debug(self):
         os.environ["RUA_HARNESS_MANAGED_CONTEXT"] = "1"

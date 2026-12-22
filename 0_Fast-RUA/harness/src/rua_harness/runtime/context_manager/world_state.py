@@ -13,6 +13,7 @@ import re
 from typing import TYPE_CHECKING, Callable
 
 from ...robot.results import Grip, Move, Thing
+from .scene_memory import SceneMemory
 
 if TYPE_CHECKING:
     from ...kernel.host import CellResult, Dispatch
@@ -24,7 +25,9 @@ _PUBLIC = {
     "measure": "measure_object", "find": "find_objects", "side_view": "inspect_object", "scan_scene": "scan_scene",
     "home": "recover", "goto": "python motion", "gripper": "python gripper", "look": "observe_scene",
 }
-_OPERATIONS = _TRANSFERS | _PUBLIC.keys() | set(_PUBLIC.values()) | {"verify_grasp", "verify_placement"}
+_OPERATIONS = _TRANSFERS | _PUBLIC.keys() | set(_PUBLIC.values()) | {
+    "verify_grasp", "verify_placement", "contact_move", "align_and_insert",
+}
 _FAILURES = {"view_disagreement", "observation", "reachability", "blocked", "contact",
              "placement", "invalid_request", "repeated"}
 
@@ -33,10 +36,11 @@ def _xyz(values) -> str:
     return "(" + ",".join(f"{x:.4f}" for x in values) + ")"
 
 
-def _measurements(host, missing: set[int]) -> list[str]:
+def _measurements(host, missing: set[int]) -> tuple[list[str], dict[int, Thing]]:
     """Show coordinates only for measurements from the current observation."""
     snap = host.snap
     lines = []
+    current = {}
     stale = 0
     for obj in sorted(host._things(), key=lambda t: t.seq, reverse=True):
         if not obj.found or obj.center_xyz is None:
@@ -44,10 +48,17 @@ def _measurements(host, missing: set[int]) -> list[str]:
         if obj.id in missing:
             continue
         if (obj.seq != snap.seq or obj.step != snap.step
-                or any(m.seq != snap.seq for m in obj.masks.values())):
+                or any(m.seq != snap.seq
+                       or (cam in obj.frame_ids and obj.frame_ids[cam] != getattr(m, "frame_id", None))
+                       for cam, m in obj.masks.items())):
             stale += 1
             continue
-        if len(lines) >= 4 or not all(math.isfinite(x) for x in obj.center_xyz):
+        if (type(obj.id) is not int or not 0 < obj.id < 1_000_000 or len(obj.center_xyz) != 3
+                or not all(isinstance(x, Real) and not isinstance(x, bool) and math.isfinite(x)
+                           for x in obj.center_xyz)):
+            continue
+        current[obj.id] = obj
+        if len(lines) >= 4:
             continue
         # Text prompts supplied by cells are arbitrary. Identify objects by
         # their public measurement id, without copying those prompts.
@@ -56,6 +67,8 @@ def _measurements(host, missing: set[int]) -> list[str]:
             line += f" size={_xyz(obj.size)}"
         if obj.top is not None and math.isfinite(obj.top):
             line += f" top={obj.top:.4f}"
+        if obj.grip_yaw is not None and math.isfinite(obj.grip_yaw) and not obj.round:
+            line += f" grip_yaw={obj.grip_yaw:.1f}"
         line += f" views={len(obj.views)}"
         if len(obj.views) < 2 or obj.warning:
             line += " uncertain"
@@ -64,20 +77,24 @@ def _measurements(host, missing: set[int]) -> list[str]:
         lines.insert(0, "Current object IDs and estimates:")
     if stale:
         lines.append(f"{stale} stale measurements omitted. Refresh only if a required object is missing.")
-    return lines
+    return lines, current
 
 
 # Only these fixed strings and arm names enter the system message. Changing
 # numeric measurements belong in the latest observation to preserve prefix reuse.
 _TOOL_RULES = {
-    "empty": "Prefer pick_and_place with arm=auto for transfers. Search only for missing objects.",
+    "empty": "Prefer pick_and_place for transfers.",
     "miss": "Use inspect_object and measure_object, then pick_and_place or pick_object.",
     "restricted": "Repeated grasp blocked. Use inspect_object, then pick_and_place or a different grasp.",
     "manual_load": "No saved offset. Use verify_grasp and observe_scene. Check the support before moving.",
     "uncertain": "Use verify_grasp and observe_scene before moving.",
-    "holding": "Use verify_grasp. Keep a required final grasp. Only use place_object for a requested placement.",
-    "recovery": "Use recover with arm and action=inspect. Check the hand and support before moving.",
+    "holding": "Keep a required final grasp. Use place_object only for requested placement.",
+    "recovery": "Check the load with verify_grasp. For a slip or interrupted release use recover with action=inspect.",
 }
+
+
+def _closed_empty(arm) -> bool:
+    return arm.holding is False and max(arm.goal, arm.gripper) <= .05
 
 
 def _tool_lines(snapshot, arms, observations) -> str:
@@ -88,6 +105,10 @@ def _tool_lines(snapshot, arms, observations) -> str:
                 or not isinstance(status, str) or status not in _TOOL_RULES):
             continue
         rule = _TOOL_RULES[status]
+        if status == "empty" and _closed_empty(arms[arm]):
+            rule = "Closed and empty. Use recover with action=open before retrying."
+        elif status == "empty" and snapshot.get("carries"):
+            rule = "Resolve the other hand's load first."
         if status in ("empty", "miss", "restricted") and any(
             f.get("arm") == arm and f.get("name") in ("pick_and_place", "pick_object", "rim_pick")
             and type(f.get("count")) is int and f["count"] >= 2
@@ -178,6 +199,7 @@ class RobotContext:
         self.tool_prompt = ""
         self._events: deque[tuple[int, str, int]] = deque(maxlen=3)
         self._missing: set[int] = set()
+        self.scene = SceneMemory()
 
     @property
     def missing_ids(self) -> frozenset[int]:
@@ -241,10 +263,13 @@ class RobotContext:
         """
         self._snapshot = ""
         self.tool_prompt = ""
-        if (session.bench != "robodojo" or session.private_terminal_feedback
-                or (result is not None and result.stopped)):
+        unavailable = (session.bench != "robodojo" or session.private_terminal_feedback
+                       or (result is not None and result.stopped))
+        if unavailable or turn == 0:
             self._events.clear()
             self._missing.clear()
+            self.scene = SceneMemory()
+        if unavailable:
             return
         host = getattr(session, "host", None)
         if host is None:
@@ -275,18 +300,30 @@ class RobotContext:
                          f"opening={arm.gripper:.3f} holding estimate={arm.holding}")
             if hasattr(arm, "home_dist_m") and hasattr(arm, "home_turn_deg"):
                 lines[-1] += f" from start={arm.home_dist_m:.3f}m/{arm.home_turn_deg:.1f}deg"
-            if arm.holding is False and arm.goal <= .05 and name not in active:
+            if _closed_empty(arm) and name not in active:
                 lines.append(f"{name} empty and closed. Use recover with arm={name} and action=open "
                              "before wrist inspection.")
         if host.snap.pictures_behind:
             lines.append(f"Camera images lag by {host.snap.pictures_behind} step(s).")
         review = getattr(session, "scene_review", None)
-        hidden = self._missing if review is None else self._missing | review.ambiguous
+        hidden = self._missing if review is None else self._missing | review.ambiguous | getattr(
+            review, "missing_ids", frozenset())
         if review is not None and (ids := review.current_scan(host)) is not None:
             hidden = hidden | {obj.id for obj in host._things() if obj.id not in ids}
-        lines.extend(_measurements(host, hidden))
+        measurements, current = _measurements(host, hidden)
+        lines.extend(measurements)
+        occluded = None
         if review is not None:
             lines.extend(review.context(host))
+            if (getattr(review, "frame", None) == (host.snap.seq, host.snap.step) and review.occlusion
+                    and review.occlusion["object_id"] not in review.ambiguous):
+                occluded = review.occlusion["object_id"]
+        self.scene.observe(turn, host.snap, current, occluded, snapshot["carries"] if snapshot else (), state.arms)
+        if review is not None and not host.snap.pictures_behind:
+            missing = self._missing | getattr(review, "missing_ids", frozenset())
+            lines.extend(self.scene.search_hints(missing - review.ambiguous - getattr(review, "accounted", set()),
+                                                 current))
+        lines.extend(self.scene.render())
         events = [f"turn {t} {event}" + (f" x{n}" if n > 1 else "")
                   for t, event, n in self._events if 0 <= turn - t <= 6]
         if events:

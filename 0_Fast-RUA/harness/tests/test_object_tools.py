@@ -65,7 +65,9 @@ class ObjectToolTests(TestCase):
 
     def test_schema_and_rejection_before_motion(self):
         schemas = ObjectTools.schemas()
-        self.assertEqual(len({x["function"]["name"] for x in schemas}), 11)
+        names = {x["function"]["name"] for x in schemas}
+        self.assertEqual(len(names), 13)
+        self.assertTrue({"contact_move", "align_and_insert"} <= names)
         self.assertTrue(all(not x["function"]["parameters"]["additionalProperties"] for x in schemas))
         for name, args in [
             ("goto", {}), ("observe_scene", {"arm": "left"}),
@@ -167,6 +169,57 @@ class ObjectToolTests(TestCase):
         self.call("find_objects", text="item")
         self.call("pick_object", arm="left", source_id=17)
         self.assertEqual(self.names().count("pick_object"), 1)
+
+    def test_different_ids_resolving_to_one_outline_block_motion_after_remeasurement(self):
+        self.snap.seq += 1
+        self.snap.step += 1
+        mask = Mask(1, "head", "item", .95, np.ones((8, 8), bool), (0, 0, 7, 7),
+                    (4., 4.), 64, seq=self.snap.seq)
+
+        def refresh(name, args, kwargs):
+            self.assertEqual(name, "measure")
+            return replace(self.reply(name, args, kwargs), masks={"head": replace(mask, id=args[0].id)})
+
+        self.session.dispatch.side_effect = refresh
+        self.tools.selector = Mock()
+        for name in ("pick_object", "pick_and_place"):
+            with self.assertRaisesRegex(CallFailed, "distinct source_id") as rejection:
+                self.call(name, arm="auto", source_id=17, destination_id=22)
+            self.assertEqual(rejection.exception.kind, "NotExecuted")
+        self.assertEqual(self.names(), ["measure"] * 4)
+        self.tools.selector.select.assert_not_called()
+
+    def test_missing_current_id_requires_recovery_and_preserves_region_only(self):
+        self.measured = replace(self.src, found=False, center_xyz=None)
+        with self.assertRaisesRegex(CallFailed, "No current measurement"):
+            self.call("measure_object", object_id=self.src.id)
+        self.assertEqual(self.tools.review.missing_ids, {17})
+        self.assertEqual(self.tools.review.inventory(self.host)["visible_ids"], [22])
+        note = " ".join(self.tools.review.context(self.host))
+        self.assertIn("#17 (last seen left)", note)
+        self.assertNotIn("-0.13", note)
+        with self.assertRaises(CallFailed):
+            self.call("pick_and_place", arm="left", source_id=17, destination_id=22)
+        self.assertEqual(self.names(), ["measure", "measure"])
+        self.measured = replace(self.src, center_xyz=(-.132, .141, .815))
+        self.call("pick_and_place", arm="left", source_id=17, destination_id=22)
+        self.assertIs(self.calls[-1][1][1], self.measured)
+        self.assertFalse(self.tools.review.missing_ids)
+
+    def test_missing_id_with_placeholder_rejects_nearby_impostor(self):
+        prior = self.src
+        self.measured = replace(prior, found=False, center_xyz=None, size=None)
+        with self.assertRaises(CallFailed):
+            self.call("measure_object", object_id=prior.id)
+        self.things[0] = self.measured
+        self.measured = replace(prior, center_xyz=(-.052, .14, .815))
+        with self.assertRaisesRegex(CallFailed, "ambiguous"):
+            self.call("pick_object", arm="left", source_id=prior.id)
+        self.assertNotIn("pick_object", self.names())
+        self.assertFalse(self.call("find_objects", text="item")["objects"])
+        self.measured = prior
+        self.assertEqual(self.call("find_objects", text="item")["objects"][0]["object_id"], prior.id)
+        self.assertFalse(self.tools.review.missing_ids)
 
     def test_observe_inspect_and_verify(self):
         self.call("observe_scene")

@@ -299,12 +299,8 @@ class Episode:
             else:
                 from .context_manager import ContextOverflow
                 try:
-                    self.tools = self.actions.tools(self.session.tools())
-                    messages = self.context.for_prompt(self.conv, self.tools, recovery=self.actions.guidance,
-                                                       transfer_hint=self.actions.transfer_hint,
-                                                       review_hint=self.actions.review_hint,
-                                                       paused=self.actions.paused,
-                                                       remaining_turns=s.max_turns - self.turns)
+                    self.tools, messages = self.context.for_decision(
+                        self.conv, self.actions, self.session.tools(), remaining_turns=s.max_turns - self.turns)
                 except ContextOverflow as exc:
                     self.end = "context_limit"
                     self.errors.append(str(exc))
@@ -466,6 +462,8 @@ class Episode:
         else:
             self.rec.event(dict(kind="object_tool", name=name, turn=self.turns, arguments=args))
             answer, error = self.actions.run(name, args)
+            if not self.session.over and not self.session.private_terminal_feedback:
+                self.context.robot.scene.record_tool(self.turns, name, answer, error, self.session.host.snap)
         refresh = self.actions.feedback(name, args, error, self.turns, before, len(self.turn_pictures) > images)
         if refresh is not None:
             if error:

@@ -101,7 +101,9 @@ def _close_out(env: Any) -> None:
 
 def eval_one_episode(TASK_ENV: Any, model_client: Any) -> None:
     model_client.call(func_name="reset")
-    managed = policy_input.managed_context_enabled(getattr(TASK_ENV, "deploy_cfg", None))
+    cfg = getattr(TASK_ENV, "deploy_cfg", None)
+    managed = policy_input.managed_context_enabled(cfg)
+    local_instruction = policy_input.local_instruction_enabled(cfg)
     gui = os.environ.get("HEADLESS") == "0"
     if gui:
         # Frame the two arms and table in the viewport. Observation cameras stay fixed.
@@ -125,7 +127,8 @@ def eval_one_episode(TASK_ENV: Any, model_client: Any) -> None:
             counters["observation_s"] += elapsed
             counters["simulator_s"] += elapsed
         if managed:
-            obs = policy_input.wire_observation(obs, pictures_behind=_pictures_behind())
+            obs = policy_input.wire_observation(obs, pictures_behind=_pictures_behind(),
+                                                local_instruction=local_instruction)
             step = actions_taken
         else:
             if os.environ.get("RUA_HARNESS_HEAD_DEPTH") == "1":

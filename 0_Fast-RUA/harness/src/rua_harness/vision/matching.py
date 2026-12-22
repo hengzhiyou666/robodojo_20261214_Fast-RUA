@@ -202,7 +202,7 @@ class Matcher:
             c.colour_gap = colour_gap(self.colour, colour_of(view.lab, m, blind))
             found.append(c)
 
-    def find_in(self, view, *, text_found=None, clicks=()) -> Candidate | None:
+    def find_in(self, view, *, text_found=None, clicks=(), retry_text=None) -> Candidate | None:
         """The outline in ``view`` that best shows the same object, or None.
 
         text_found: SAM3's answer to the words in this view, if already asked.  clicks: world
@@ -232,4 +232,10 @@ class Matcher:
             clicked.append((x, y))
             self._consider(view, self.segment(view, points=[(x, y)]), f"click ({x:.0f}, {y:.0f})", found)
         self.tried[view.cam] = found
-        return choose(found)
+        best = choose(found)
+        if best is None and self.text and retry_text is not None:
+            # Crops use original pixel coordinates and must pass the same
+            # two-view association checks as full-frame detections.
+            self._consider(view, retry_text(view, self.text), "crop", found)
+            best = choose(found)
+        return best

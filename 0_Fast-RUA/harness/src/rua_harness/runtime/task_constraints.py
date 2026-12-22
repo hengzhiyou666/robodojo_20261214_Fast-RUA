@@ -33,6 +33,8 @@ class TaskConstraints:
     keep_holding: bool = False
     color_order: tuple[str, ...] = ()
     order_requested: bool = False
+    group_size: int = 0
+    top_first: bool | None = None
 
     def lift_m(self, requested=None) -> float:
         """Use the same effective displacement for planning and retry grouping."""
@@ -97,6 +99,12 @@ _COLORS = frozenset("red blue green yellow orange purple violet black white gray
                     "cyan magenta teal turquoise beige gold silver lime navy maroon".split())
 _COLOR = re.compile(r"\b(?:colou?r(?:s|ed)?|" + "|".join(sorted(_COLORS)) + r")\b")
 _SEPARATOR = re.compile(r"\s*(?:,|→|->|then|and|followed by)\s*(?:(?:and |then )?finally |and |then )?")
+_COUNTS = {word: i for i, word in enumerate(
+    "two three four five six seven eight nine ten eleven twelve".split(), start=2)}
+_GROUP_COUNT = re.compile(
+    r"\b(?:stack|nest|pile|group|combine|gather|assemble|place|put) (?:all )?(?:the )?"
+    r"(?P<count>" + "|".join(_COUNTS) + r"|[2-9]|[1-9][0-9]) (?!mm\b|cm\b|m\b|or\b|to\b)"
+    r"(?:[a-z-]+ ){0,3}[a-z-]+s\b")
 
 
 def _displacement(sentence: str) -> float:
@@ -123,7 +131,13 @@ def _sequence(sentence: str) -> tuple[str, ...] | None:
         return None  # an order of operations without a color constraint
     if _OPTIONAL.match(sentence[match.end():]):
         return None
-    suffix = re.sub(r"^(?:must be|is|of|should be|as follows)\s*:?\s*", "", suffix)
+    # A direction can precede the list marker in the same sentence. Only
+    # trim an explicit closing action, never arbitrary unknown list items.
+    suffix = re.sub(r"^in (?:the )?(?:following |this )?(?:order|sequence)\b\s*:?\s*", "", suffix)
+    suffix = re.sub(r"^from (?:bottom[- ]to[- ]top|top[- ]to[- ]bottom)\b\s*[:,]?\s*", "", suffix)
+    suffix = re.sub(r"^(?:use|must be|is|of|should be|as follows)\b\s*:?\s*", "", suffix)
+    suffix = re.sub(r",?\s+then (?:reset|return|open) (?:the |both )?(?:robot )?"
+                    r"(?:arms?|grippers?)(?: (?:home|to (?:the )?origin))?$", "", suffix)
     suffix = re.sub(r" from (?:bottom[- ]to[- ]top|top[- ]to[- ]bottom)$", "", suffix)
     parts = _SEPARATOR.split(suffix)
     if 2 <= len(parts) <= 12 and all(c in _COLORS for c in parts):
@@ -139,16 +153,22 @@ def task_constraints(instruction: str | None) -> TaskConstraints:
     sentences = re.split(r"[!?;]|\.(?![0-9])", " ".join(text.split()))
     lifts = set()
     orders = set()
+    directions = set()
+    counts = set()
     requested = False
     keep = False
     for sentence in sentences:
         sentence = sentence.strip()
+        if not _EXCLUDED.search(sentence):
+            for number in _GROUP_COUNT.findall(sentence):
+                counts.add(int(number) if number.isdecimal() else _COUNTS[number])
         if lift := _displacement(sentence):
             lifts.add(lift)
         if (order := _sequence(sentence)) is not None:
             requested = True
             if order:
                 orders.add(order)
+                directions.update(re.findall(r"\b(?:top[- ]to[- ]bottom|bottom[- ]to[- ]top)\b", sentence))
         held = _HOLD.search(sentence)
         if (held and not _EXCLUDED.search(sentence[:held.start()]) and not _OPTIONAL.search(sentence)
                 and not _NO_LOAD.search(sentence[held.start():]) and not _TEMPORARY.search(sentence[held.start():])):
@@ -160,4 +180,6 @@ def task_constraints(instruction: str | None) -> TaskConstraints:
         keep_holding=keep and not finish_requirements(text).open_grippers,
         color_order=next(iter(orders)) if len(orders) == 1 else (),
         order_requested=requested,
+        group_size=next(iter(counts)) if len(counts) == 1 else 0,
+        top_first=next(iter(directions)).startswith("top") if len(directions) == 1 else None,
     )

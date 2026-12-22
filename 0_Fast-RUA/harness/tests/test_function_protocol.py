@@ -23,6 +23,20 @@ class ProtocolTests(TestCase):
         spec.loader.exec_module(rules)
         return rules
 
+    def test_managed_generation_uses_local_special_tokens_and_greedy_decoding(self):
+        tokenizer = Mock()
+        tokenizer.token_to_id.side_effect = {"<|im_end|>": 31, "<|endoftext|>": 11}.get
+        tokenizer.encode.side_effect = lambda s, **kw: Mock(ids=[44] if s == "</tool_call>" else list(s.encode()))
+        config = self.rules().managed_config(tokenizer, ["pick_object", "find_objects"])
+        self.assertEqual(config["eos_token_id"], [31, 11, 44])
+        self.assertEqual(config["pad_token_id"], 11)
+        self.assertFalse(config["do_sample"])
+        self.assertTrue(config["use_cache"])
+        self.assertEqual(set(config["_tool_prefixes"]), {"pick_object", "find_objects"})
+        tokenizer.token_to_id.side_effect = lambda _: None
+        with self.assertRaisesRegex(ValueError, "chat end"):
+            self.rules().managed_config(tokenizer, [])
+
     def test_header_accepts_exactly_the_current_names_including_shared_prefixes(self):
         header = self.rules().ToolHeader
 

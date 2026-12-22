@@ -38,8 +38,10 @@ from . import hull
 from .cameras import HEIGHT, WIDTH, WRIST_FOCAL, WRIST_MOUNT, Camera, cameras_for, check_cam, wrist_pose
 from .depth import level_depth
 from .matching import (MAX_PICTURE_SHARE, MIN_PIXELS, Matcher, colour_gap, colour_of, iou, parts)
+from .oblique_fit import refine_tabletop
 from .robotmask import fingers_mask, label_name, robot_labels, robot_mask
 from .sam3_client import Sam3Client, Sam3Error, Sam3Unavailable
+from .sam_recovery import recover_text
 from .spots import ON_ROBOT_PATCH, mm_per_pixel_on_plane, on_plane, pixel_of
 
 #: Text prompts: outlines scoring below this are dropped.
@@ -348,6 +350,7 @@ class _Record:
     yaw: float = 0.0  # direction of its long side (degrees)
     held_by: str | None = None
     set_down: bool = False  # a hand has carried it since it was measured: solid is where it let go
+    missing: bool = False  # retain the last evidence for searching, never for a current action
 
 
 class Scene:
@@ -355,8 +358,11 @@ class Scene:
     table_words = TABLE_WORDS
 
     def __init__(self, url: str, *, log: Callable[[dict], None] | None = None, client: Sam3Client | None = None,
-                 oblique_views: bool = False):
+                 oblique_views: bool = False, refine_oblique: bool = True):
         self.oblique_views = oblique_views
+        self.refine_oblique = oblique_views and refine_oblique
+        self._retry_seq = None
+        self._retries: dict[tuple[str, str], list] = {}
         self.log = log or (lambda event: None)
         self.sam = client or Sam3Client(url)
         try:
@@ -452,7 +458,7 @@ class Scene:
         return out or None
 
     # -- outlines ----------------------------------------------------------------------------------
-    def segment(self, view: View, **prompt) -> list:
+    def segment(self, view: View, *, crop: np.ndarray | None = None, **prompt) -> list:
         t0 = time.monotonic()
         if prompt.get("points"):
             # a pixel may lie up to half a pixel past the edge centres; SAM3 takes only 0..size-1
@@ -460,13 +466,14 @@ class Scene:
             prompt["points"] = [(min(max(float(x), 0.0), w), min(max(float(y), 0.0), h))
                                 for x, y in prompt["points"]]
         try:
-            found = self.sam.segment(view.image, **prompt)
+            found = self.sam.segment(view.image if crop is None else crop, **prompt)
         except Sam3Unavailable as exc:
             raise Refused(f"the SAM3 service is not answering right now ({exc}); try again in a moment") from None
         except Sam3Error as exc:
             raise Refused(f"SAM3 refused the request: {exc}") from None
         top = sorted(found, key=lambda s: -s.score)[:LOG_TOP]
-        self.log({"kind": "sam3", "cam": view.cam, "prompt": {k: v for k, v in prompt.items() if v is not None},
+        self.log({"kind": "sam3" if crop is None else "sam3_crop", "cam": view.cam,
+                  "prompt": {k: v for k, v in prompt.items() if v is not None},
                   "found": len(found), "s": round(time.monotonic() - t0, 3),
                   "top": [[round(float(s.score), 3), [int(v) for v in s.box], int(s.area)] for s in top]})
         return found
@@ -475,6 +482,30 @@ class Scene:
         """The same prompt in several pictures at once."""
         jobs = {v.cam: self._pool.submit(self.segment, v, **prompt) for v in views}
         return {cam: job.result() for cam, job in jobs.items()}
+
+    def _retry_text(self, view: View, text: str) -> list:
+        """One bounded crop pass per missing query and observation, including negative results."""
+        if (not self.oblique_views or view.seq != self.host.snap.seq
+                or text.casefold() == self.table_words.casefold()):
+            return []
+        if self._retry_seq != view.seq:
+            self._retries.clear()
+            self._retry_seq = view.seq
+        key = view.cam, text
+        if key in self._retries:
+            return self._retries[key]
+        if len(self._retries) >= TEXT_MAX:
+            return []
+        t0 = time.monotonic()
+        def segment_crop(image, **prompt):
+            return self.segment(view, crop=image, **prompt)
+
+        recovered = recover_text(view.image, text, segment_crop, min_score=TEXT_MIN_SCORE,
+                                 max_masks=TEXT_MAX, blind=view.blind)
+        self._retries[key] = recovered
+        self.log(dict(kind="sam3_recovery", cam=view.cam, seq=view.seq, text=text, found=len(recovered),
+                      s=round(time.monotonic() - t0, 3)))
+        return recovered
 
     def register(self, view: View, pixels: np.ndarray, label: str, score: float, prompt: dict) -> Mask:
         area = int(np.count_nonzero(pixels))
@@ -501,7 +532,7 @@ class Scene:
                 continue
             kept.append(seg)
         if "text" in prompt:
-            kept = kept[:TEXT_MAX]
+            kept = kept[:TEXT_MAX] or self._retry_text(view, label)
         shown = {k: v for k, v in prompt.items() if v is not None}
         return MaskList(self.register(view, seg.mask.astype(bool), label, seg.score, shown) for seg in kept)
 
@@ -522,18 +553,68 @@ class Scene:
     def measure(self, target, *, cams="auto") -> Thing:
         allowed = _cams(cams)
         t0 = time.monotonic()
+        historical = False
         if isinstance(target, Thing):
-            thing = self._again(target, allowed)
+            try:
+                thing = self._again(target, allowed)
+            except Refused:
+                self._mark_missing(target.id)
+                raise
         else:
             start = self._target(target, allowed)
-            thing = start if isinstance(start, Thing) else self._measure(start, allowed)[0]
+            if isinstance(start, Thing):
+                thing = start
+            else:
+                # Historical masks are useful for analysis. They cannot
+                # refresh a lost identity or overwrite its current record.
+                oldest = min([start.view.seq, *(view.seq for _, view in start.given or ())])
+                historical = self.oblique_views and oldest != self.host.snap.seq
+                thing = self._measure(start, allowed, remember=not historical)[0]
+                if historical:
+                    thing.seq, thing.step = oldest, None
+        if not thing.found and not historical:
+            self._mark_missing(thing.id)
         self.log({"kind": "measure", "target": _describe(target), "id": thing.id, "found": thing.found,
                   "views": thing.views, "center": thing.center_xyz, "size": thing.size, "warning": thing.warning,
                   "s": round(time.monotonic() - t0, 3)})
         return thing
 
+    def _mark_missing(self, key: int) -> None:
+        record = self.records.get(key)
+        if self.oblique_views and record is not None and not record.missing:
+            record.missing = True
+            self.log(dict(kind="identity_missing", id=key, seq=self.host.snap.seq,
+                          last_seen=record.thing.seq))
+
+    @property
+    def missing_ids(self):
+        return frozenset(i for i, rec in self.records.items() if rec.missing)
+
     def things(self) -> list[Thing]:
-        return [self.records[i].thing for i in sorted(self.records)]
+        # Even within one frame a failed remeasurement invalidates the
+        # previous reading. Keep the ID available for a new visual search.
+        return [Thing(i, rec.thing.label, False, why_missing="Reacquire this object before using it.")
+                if rec.missing or (self.oblique_views and rec.set_down) else rec.thing
+                for i, rec in sorted(self.records.items())]
+
+    def obstacle_things(self) -> list[Thing]:
+        """Retain uncertain obstacles separately from the public actionable scene."""
+        if not self.oblique_views:
+            return self.things()
+        result = []
+        for key, rec in sorted(self.records.items()):
+            if rec.set_down:
+                # A release transports the prior. Do not keep a ghost obstacle
+                # at the original pick site or pretend to have remeasured it.
+                low, high = rec.solid.min(axis=0), rec.solid.max(axis=0)
+                result.append(Thing(key, rec.thing.label, True, tuple((low + high) / 2),
+                                    float(high[2]), tuple(high - low), grip_yaw=90.,
+                                    on_z=float(low[2]), step=rec.thing.step))
+            else:
+                # Driver._hang uses the geometry at the previous close to
+                # estimate payload clearance. Driver._standing excludes it.
+                result.append(rec.thing)
+        return result
 
     def head_occluder(self, key: int) -> str | None:
         """Name a single arm covering most of a stationary object's previous head outline.
@@ -611,6 +692,7 @@ class Scene:
         rec.yaw = float(rec.yaw + math.degrees(math.atan2(move[1, 0], move[0, 0])))
         rec.held_by = None
         rec.set_down = True
+        rec.missing = False
 
     def _carrier(self, thing_id: int) -> str | None:
         """The hand that carries the object, while it holds something."""
@@ -654,6 +736,12 @@ class Scene:
             raise Refused("no pictures from those cameras in the latest observation")
         answers = self._segment_each(present, text=text, min_score=CANDIDATE_MIN_SCORE, max_masks=TEXT_MAX)
         instances = {v.cam: self._instances(v, answers[v.cam]) for v in present}
+        if not any(instances.values()):
+            retry = next((v for v in present if v.cam == "head"), present[0])
+            recovered = self._retry_text(retry, text)
+            if recovered:
+                answers[retry.cam] = recovered
+                instances[retry.cam] = self._instances(retry, recovered)
         cams = [v.cam for v in present if instances[v.cam]]
         if not cams:
             candidates = []
@@ -767,11 +855,14 @@ class Scene:
             views = self.views()
             matcher = Matcher(self.segment, first, colour, text=target.text, floor=self.rig.table_z,
                               text_min_score=CANDIDATE_MIN_SCORE)
+            retry = (self._retry_text if self.oblique_views and remember and view.seq == self.host.snap.seq
+                     and len(allowed) == 2 and "head" in allowed else None)
             for cam in allowed:
                 other = views.get(cam)
                 if cam in used or other is None:
                     continue
-                cand = matcher.find_in(other, text_found=target.text_found.get(cam), clicks=target.clicks)
+                cand = matcher.find_in(other, text_found=target.text_found.get(cam), clicks=target.clicks,
+                                       retry_text=retry)
                 if cand is not None:
                     m = self.register(other, cand.mask, target.label, cand.score,
                                       {"same as": f"Mask#{target.mask.id}", "by": cand.how})
@@ -803,9 +894,58 @@ class Scene:
         if not shape.ok:
             why = shape.notes[-1] if shape.notes else "no solid fits the outlines"
             return self._missing(target, prior, why), shape, sights
-        thing = self._thing(target, shape, sights, {s.cam: used[s.cam][0] for s in sights}, colour, prior, notes,
+        masks = {s.cam: used[s.cam][0] for s in sights}
+        if self.refine_oblique and remember and len(masks) == 2 and "head" in masks and not shape.single:
+            record = prior or self._identify(view, first_mask, colour)
+            updated = self._refine_pair(shape, masks, record, sights)
+            if updated is None:
+                return self._missing(target, record, "The views disagree on height. Inspect from another angle.",
+                                     covered=False), shape, sights
+            shape = updated
+        thing = self._thing(target, shape, sights, masks, colour, prior, notes,
                             remember=remember, floor=floor, height_known=height is not None)
         return thing, shape, sights
+
+    def _refine_pair(self, shape: hull.Shape, masks: dict[str, Mask], rec: _Record | None,
+                     sights: list[hull.Sight]) -> hull.Shape | None:
+        """Only replace a consistent tabletop measurement, before publishing it to memory and tools."""
+        key = rec.thing.id if rec else 0
+        if rec and (rec.held_by or rec.set_down or self._carrier(key) or rec.thing.on != "table"
+                    or not self._position_matches(rec, shape)):
+            return shape
+        if self._support(shape, key)[0] != "table":
+            return shape
+        views = self.views()
+        for cam, mask in masks.items():
+            entry = self.masks.get(mask.id)
+            if (entry is None or entry[0] is not mask or entry[1] is not views.get(cam)
+                    or entry[1].seq != self.host.snap.seq):
+                return shape
+        wrist = next(cam for cam in masks if cam != "head")
+        # A partial silhouette can make a single view demand an implausibly
+        # high top. Do not remember that height as a prior for future frames.
+        if (shape.kind == "stands" and set(shape.tops) == set(masks)
+                and shape.err_mm is not None and self._conflicting_tops(shape, sights)):
+            self.log(dict(kind="oblique_height_conflict", seq=self.host.snap.seq, tops=shape.tops))
+            return None
+        refined = refine_tabletop(views["head"], views[wrist], masks["head"], masks[wrist],
+                                   shape, self.rig.table_z)
+        if (refined is None or self._support(refined, key)[0] != "table"
+                or (rec and not self._position_matches(rec, refined))):
+            return shape
+        self.log(dict(kind="oblique_refined", seq=self.host.snap.seq, wrist=wrist,
+                      xy_shift_mm=round(1000 * math.dist(shape.center[:2], refined.center[:2]), 3),
+                      top_shift_mm=round(1000 * float(refined.top - shape.top), 3)))
+        return refined
+
+    def _conflicting_tops(self, shape, sights):
+        """Only two informative slanted views can contradict each other about height."""
+        gap = max(shape.tops.values()) - min(shape.tops.values())
+        # Allow for the two error bands, the finger reach beyond the pad
+        # centre and partial views that still account for half the object.
+        if gap <= max(2 * shape.err_mm / 1000, self.rig.tip_reach - self.rig.grasp_reach, shape.size[2] / 2):
+            return False
+        return all(s.steepness(shape.center) >= hull.TOP_SLANT_DEG for s in sights)
 
     def _solve(self, sights: list[hull.Sight], height: float | None, floor: float,
                notes: list[str]) -> tuple[hull.Shape, list[hull.Sight]]:
@@ -912,6 +1052,8 @@ class Scene:
         else:
             height = None
         text = target.text or (rec.text if rec is not None else None)
+        if rec is not None and rec.missing:
+            self.log(dict(kind="identity_recovered", id=thing_id, seq=snap.seq, last_seen=rec.thing.seq))
         self.records[thing_id] = _Record(thing=thing, text=text,
                                          solid=solid_points(center, size, shape.yaw, shape.round, bottom, top),
                                          bottom=bottom, height=height, colour=colour, yaw=float(shape.yaw or 0.0),
@@ -1049,7 +1191,7 @@ class Scene:
         best = None
         for rec in self.records.values():
             t = rec.thing
-            if t.id == me or not t.found or t.top is None or rec.held_by is not None or rec.set_down \
+            if t.id == me or rec.missing or not t.found or t.top is None or rec.held_by is not None or rec.set_down \
                     or any(t.id in held for held in self.carried.values()):
                 continue  # (not where it was measured)
             if abs(t.top - bottom) > STACK_GAP:
@@ -1232,14 +1374,9 @@ class Scene:
         # hardly overlap the object's: then an outline that covers it, in the remembered colour, will do.
         guessed = rec.height is None
         loose: dict[str, tuple[float, np.ndarray, float]] = {}
-        for view in present:
-            region, share = silhouette(view.camera, points)
-            if region is None or share < 0.5:
-                continue
-            segments = list(text_found.get(view.cam, []))
-            click = self._click_for(view, region, middle)
-            if click is not None:
-                segments += self.segment(view, points=[click])
+        conflicts = set()
+
+        def consider(view, region, segments):
             for seg in segments:
                 m = parts(seg.mask)
                 area = int(np.count_nonzero(m))
@@ -1247,17 +1384,26 @@ class Scene:
                     continue
                 if view.held is not None and np.count_nonzero(m & view.held) >= ON_ROBOT * area:
                     continue  # what the gripper holds, over the remembered object
+                if self.oblique_views and np.count_nonzero(m & view.blind) >= ON_ROBOT * area:
+                    continue
                 overlap = iou(m, region)
-                if self.oblique_views and view.cam == "head":
+                if self.oblique_views:
                     gap = colour_gap(rec.colour, colour_of(view.lab, m, view.blind))
                     if math.isfinite(gap) and gap > SAME_THING_COLOUR:
                         continue
-                    overlap = max(overlap, self._head_overlap(rec, m))
-                if overlap >= REFIND_IOU:
+                    if view.cam == "head":
+                        overlap = max(overlap, self._head_overlap(rec, m))
+                if overlap >= (SAME_THING_IOU if rec.missing else REFIND_IOU):
+                    if self.oblique_views and view.cam in best:
+                        previous, other, _ = best[view.cam]
+                        if overlap > previous + .15:
+                            conflicts.discard(view.cam)
+                        elif overlap >= previous - .15 and iou(other, m) < SAME_THING_IOU:
+                            conflicts.add(view.cam)
                     if view.cam not in best or overlap > best[view.cam][0]:
                         best[view.cam] = (overlap, m, float(seg.score))
                     continue
-                if not guessed:
+                if not guessed or rec.missing:
                     continue
                 cover = np.count_nonzero(m & region) / max(1, min(area, int(np.count_nonzero(region))))
                 gap = colour_gap(rec.colour, colour_of(view.lab, m, view.blind))
@@ -1266,7 +1412,32 @@ class Scene:
                 rank = cover * float(seg.score)
                 if view.cam not in loose or rank > loose[view.cam][0]:
                     loose[view.cam] = (rank, m, float(seg.score))
+
+        head_region = None
+        for view in present:
+            region, share = silhouette(view.camera, points)
+            if region is None or share < 0.5:
+                continue
+            if view.cam == "head":
+                head_region = region
+            segments = list(text_found.get(view.cam, []))
+            click = self._click_for(view, region, middle)
+            if click is not None:
+                segments += self.segment(view, points=[click])
+            consider(view, region, segments)
+        # Other instances may have been segmented even if the requested one
+        # was missed. Apply the same gates to the cached, bounded crop pass.
+        if self.oblique_views and not best and rec.text and head_region is not None:
+            head = views["head"]
+            if np.any(head_region & ~head.blind):
+                consider(head, head_region, self._retry_text(head, rec.text))
         label = rec.thing.label
+        if "head" in conflicts:
+            return Thing(thing.id, label, False, why_missing="Competing outlines at the old position. "
+                         "Find distinct objects before picking.", seq=self.host.snap.seq, step=self.host.snap.step)
+        for cam in conflicts:
+            best.pop(cam, None)
+            loose.pop(cam, None)
         if not best and loose:
             best = loose
         if best:
@@ -1278,12 +1449,15 @@ class Scene:
             view = views[cam]
             overlap, m, score = best[cam]
             mask = self.register(view, m, label, score, {"again": f"Thing#{thing.id}"})
+            if self.oblique_views and self._claimed(view, mask, thing.id) is not None:
+                return Thing(thing.id, label, False, why_missing="Outline belongs to a different object.",
+                             seq=self.host.snap.seq, step=self.host.snap.step)
             target = _Target(mask, view, label, text=rec.text,
                              text_found={c: a for c, a in text_found.items() if c != cam}, clicks=[middle],
                              place=place)
             return self._measure(target, allowed, prior=rec)[0]
         there = "where the hand set it down" if rec.set_down else "where it was last measured"
-        if rec.text:
+        if rec.text and not self.oblique_views:
             start = self._by_words(rec.text, allowed, near=middle, me=thing.id)
             if isinstance(start, Thing):
                 start.id = thing.id

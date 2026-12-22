@@ -1,8 +1,10 @@
 """Managed RGB policy instructions, tested without a robot or a model."""
 
 import re
+from copy import deepcopy
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from rua_harness.runtime import card
 from rua_harness.runtime.context_manager import ContextManager
@@ -27,7 +29,7 @@ class ManagedPromptTests(unittest.TestCase):
             actions.loop.record("pick_and_place", {"source_id": 1}, "failed")
         active = actions.tools(TOOLS)
         system = context.for_prompt(c, active, paused=actions.paused)[0]["content"]
-        self.assertNotIn("<function=pick_and_place>", system)
+        self.assertNotIn("pick_and_place", system)
         self.assertNotIn("Prefer pick_and_place", system)
         self.assertIn("<function=pick_object>", system)
         self.assertIn("This turn choose only from " + ", ".join(t["function"]["name"] for t in active), system)
@@ -37,6 +39,52 @@ class ManagedPromptTests(unittest.TestCase):
         self.assertIn("<function=pick_and_place>", resumed)
         self.assertIn("Prefer pick_and_place", resumed)
         self.assertNotIn("motion", TOOLS[0]["function"]["parameters"]["properties"])
+
+    def test_system_tracks_actual_grip_and_does_not_expose_unavailable_tools(self):
+        carries = {}
+        session = SimpleNamespace(manipulation=SimpleNamespace(carries=carries), host=SimpleNamespace(_things=list))
+        actions = ManagedActions(session, None, {}, None)
+        ctx = ContextManager()
+        c = Conversation(card.system_prompt("managed"))
+        c.user("Move a part.")
+        original = deepcopy(c.messages)
+        with patch.dict("os.environ", RUA_ANYPLACE_ENABLED="0"):
+            for status in ("empty", "uncertain", "holding", "empty"):
+                with self.subTest(status=status):
+                    carries.clear()
+                    if status != "empty":
+                        carries["left"] = SimpleNamespace(status=status)
+                    tools, messages = ctx.for_decision(c, actions, TOOLS)
+                    names = {t["function"]["name"] for t in tools}
+                    text = messages[0]["content"]
+                    self.assertEqual("place_object" in text, status == "holding")
+                    self.assertEqual("place_object" in names, status == "holding")
+                    self.assertNotIn("align_and_insert", text)
+                    self.assertNotIn("contact_move", text)
+                    self.assertNotIn("needs_correction", text)
+                    self.assertNotIn("<!--", text)
+                    # Checking a hang is allowed even when executing one isn't.
+                    self.assertNotRegex(text, r"\bhang\b")
+                    self.assertIn("Prefer structured tools", text)
+                    self.assertIn("motion='articulation'", text)
+        with patch.dict("os.environ", RUA_ANYPLACE_ENABLED="1"):
+            self.assertIn("Use hang", ctx.for_decision(c, actions, TOOLS)[1][0]["content"])
+        self.assertEqual(c.messages, original)
+
+    def test_restricted_finish_and_recovery_hints_follow_schema(self):
+        ctx = ContextManager()
+        c = Conversation(card.system_prompt("managed"))
+        c.user("One object remains.")
+        ctx.robot.tool_prompt = "- left (empty) Prefer pick_and_place. Check the scene."
+        tools = [t for t in TOOLS if t["function"]["name"] == "finish"]
+        message = ctx.for_prompt(c, tools, recovery="Use scan_scene. Check for missed objects. "
+                                 "Call finish with status=complete.")[0]["content"]
+        self.assertIn("- left (empty) Check the scene.", message)
+        self.assertIn("Check for missed objects.", message)
+        self.assertIn("failure status", message)
+        for excluded in ("pick_and_place", "scan_scene", "status=complete", "python",
+                         "robot.goto", "motion=", "## Independent examples", "<tool_call>", "<!--"):
+            self.assertNotIn(excluded, message)
 
     def test_examples_are_complete_and_accepted_by_object_tools(self):
         prompt = card.system_prompt("managed")
@@ -68,7 +116,7 @@ class ManagedPromptTests(unittest.TestCase):
     def test_arm_choice_matches_managed_tool_signatures(self):
         prompt = " ".join(card.system_prompt("managed").split())
         self.assertIn("Prefer arm=auto", prompt)
-        self.assertIn("verify_grasp, place_object and recover always specify the actual", prompt)
+        self.assertIn("Use the actual left or right arm for required arm fields", prompt)
         for name, args in (("inspect_object", {"object_id": 1}),
                            ("pick_object", {"source_id": 1}),
                            ("pick_and_place", {"source_id": 1, "destination_id": 2}),

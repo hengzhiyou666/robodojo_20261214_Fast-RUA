@@ -23,6 +23,7 @@ class Rim:
     radius: float
     top: float
     label: str = ""
+    support_z: float | None = None  # populated only after independent layer verification
 
 
 def initial(host, obj: Mask | Thing) -> Rim:
@@ -87,13 +88,21 @@ def refine(host, rim: Rim, arm: str, *, view_index=0) -> tuple[Rim, Mask]:
 
 def wrist_scene(host, mask: Mask):
     """Use the exact registered wrist image that supplied the target outline."""
+    if not mask.cam.endswith("_wrist"):
+        raise ValueError("The wrist observation is stale or belongs to another camera.")
+    return rgb_scene(host, mask)
+
+
+def rgb_scene(host, mask: Mask):
+    """Scale RGB depth on the physical table, even for objects on a support."""
     from ..vision.cloud import build_grasp_scene
     from ..vision.wrist_depth import predict
 
     known, view = host.scene.mask_and_view(mask)
-    if (not view.cam.endswith("_wrist") or view.cam != mask.cam or known.cam != mask.cam
+    if (view.cam not in ("head", "left_wrist", "right_wrist")
+            or view.cam != mask.cam or known.cam != mask.cam
             or not (view.seq == known.seq == mask.seq == host.snap.seq)):
-        raise ValueError("The wrist observation is stale or belongs to another camera.")
+        raise ValueError("The RGB observation is stale or belongs to another camera.")
     # SAM's tabletop mask sets the metric scale only. Other objects remain in
     # the collision cloud even when the table segmentation excludes them.
     clear = ~(known.pixels | view.robot)

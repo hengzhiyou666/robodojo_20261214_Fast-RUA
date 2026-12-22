@@ -5,6 +5,10 @@ from __future__ import annotations
 from .task_constraints import parse_lift_height
 
 
+DISTINCT_TARGETS = ("Choose distinct source_id and destination_id. The source moves and the destination "
+                    "stays in place. Check both against the instruction and current measurements.")
+
+
 def _normalize(value, field):
     # XML arguments can arrive as strings. Follow ObjectTools._validate without
     # editing the model's arguments or returning a repaired call to the executor.
@@ -22,13 +26,14 @@ def _valid(value, field):
         return False
     kind = field.get("type")
     if kind == "integer":
-        return type(value) is int and ("minimum" not in field or value >= field["minimum"])
+        return (type(value) is int and ("minimum" not in field or value >= field["minimum"])
+                and ("maximum" not in field or value <= field["maximum"]))
     if kind == "number" and field.get("exclusiveMinimum") == 0:
         try:
-            parse_lift_height(value)
+            distance = parse_lift_height(value)
         except ValueError:
             return False
-        return True
+        return "maximum" not in field or distance <= field["maximum"]
     if kind == "boolean":
         return type(value) is bool
     if kind == "string":
@@ -40,6 +45,8 @@ def _expected(field):
     if field.get("enum"):
         return " or ".join(map(str, field["enum"]))
     kind = field.get("type", "value")
+    if kind == "integer" and "maximum" in field:
+        return f"integer from {field['minimum']} to {field['maximum']}"
     if kind == "integer" and field.get("minimum") == 1:
         return "positive integer"
     if kind == "number" and field.get("exclusiveMinimum") == 0:
@@ -65,7 +72,7 @@ def _problems(spec, args):
         allowed = ", ".join(fields) or "none"
         issues.append(f"Remove extra fields. Allowed fields are {allowed}.")
     if "source_id" in values and values["source_id"] == values.get("destination_id"):
-        issues.append("Choose distinct source_id and destination_id.")
+        issues.append(DISTINCT_TARGETS)
     return issues
 
 

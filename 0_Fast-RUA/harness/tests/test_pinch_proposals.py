@@ -11,7 +11,7 @@ from rua_harness.motion.pose import rotation_of
 from rua_harness.motion.rig import ROBODOJO
 from rua_harness.robot.results import Thing
 from rua_harness.vision.cloud import GraspScene, ObjectCloud
-from rua_harness.vision.pinch_proposals import pinch_proposals
+from rua_harness.vision.pinch_proposals import BACKGROUND_COLLISION_ENV, pinch_proposals
 
 
 def pose(pad, pitch=90., *, confidence=.8, risk=0., occupied=0):
@@ -30,6 +30,7 @@ def batch(*rows):
 
 class ExteriorProposalTests(TestCase):
     def setUp(self):
+        self.enterContext(patch.dict("os.environ", {BACKGROUND_COLLISION_ENV: "1"}))
         self.rig = ROBODOJO.on_table(.71)
         self.item = Thing(5, "part", True, (.20, .12, .74), .77, (.088, .04, .06),
                           grip_yaw=0., views=["head", "left_wrist"], err_mm=2., seq=18)
@@ -107,6 +108,29 @@ class ExteriorProposalTests(TestCase):
                 self.assertTrue(evidence.clear(pre + [0., .3, 0.], self.pad + [0., .3, 0.], r))
                 self.assertEqual(evidence.proposals, [])
                 self.assertEqual(self.events[-1]["sweep_rejected"], 1)
+
+    def test_background_can_rank_without_rejecting_either_candidate_source(self):
+        r = rotation_of(90., 0, 0)
+        self.scene = replace(self.scene, background=np.array([self.pad + .046 * r[:, 1]]))
+        self.worker.return_value = batch(pose(self.pad, confidence=.6, risk=.9, occupied=7),
+                                        pose(self.pad, confidence=.55, risk=.1),
+                                        pose([.2, .12, .717], confidence=1.))
+        with patch.dict("os.environ", {BACKGROUND_COLLISION_ENV: "0"}):
+            evidence = self.run_worker()
+        self.assertTrue(evidence.clear(self.pad - .06 * r[:, 0], self.pad, r))
+        np.testing.assert_allclose([p.score for p in evidence.proposals], [.495, .06])
+        self.assertIs(self.worker.call_args.args[1], self.scene.background)
+        log = self.events[-1]
+        self.assertIs(log["background_collision_enabled"], False)
+        self.assertEqual(log["background_occupied"], 1)
+        self.assertEqual(log["background_rejected"], 0)
+        self.assertEqual(log["sweep_rejected"], 0)
+        self.assertEqual(log["table_rejected"], 1)
+
+    def test_background_hard_check_is_off_by_default_and_can_be_restored(self):
+        with patch.dict("os.environ", clear=True):
+            self.assertFalse(self.run_worker().observed)
+        self.assertTrue(self.run_worker().observed)
 
     def test_duplicate_background_and_holdout_noise_preserve_open_finger_gap(self):
         r = rotation_of(90., 0, 0)

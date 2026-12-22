@@ -74,6 +74,7 @@ class ArmSelector:
             raise CallFailed("NotExecuted", "Separate the arms before approaching an object.")
 
         candidates, decisions = [], {}
+        retry_error = None
         for arm in arms:
             chain = chains[arm]
             if arm in manager.carries or not _free(hands.get(arm)):
@@ -82,15 +83,19 @@ class ArmSelector:
             if not chain.within_range(joints[arm], slack=ik.ROT_TOL):
                 decisions[arm] = dict(excluded="joint_limit")
                 continue
+            failed_path = False
             if not inspect:
                 # attempt() only checks the existing retry key. Don't keep
                 # selecting a hand the guarded executor must decline.
                 try:
-                    manager.state.attempt("pick_and_place" if support else "pick_object",
-                                          arm, source, destination, mode, lift_height_m=lift_height_m)
-                except CallFailed:
+                    key = manager.state.attempt("pick_and_place" if support else "pick_object",
+                                                arm, source, destination, mode, lift_height_m=lift_height_m)
+                except CallFailed as exc:
+                    retry_error = exc
                     decisions[arm] = dict(excluded="retry_limit")
                     continue
+                previous = manager.state.unreachable.get(arm)
+                failed_path = bool(support and previous and previous.same_transfer(key))
             # The first joint's origin is fixed. Even perfect alignment of
             # all subsequent links cannot extend past this sphere.
             shoulder = chain.frames(joints[arm])[0][:3, 3]
@@ -110,18 +115,20 @@ class ArmSelector:
             cost = near + .35 * far + .15 * travel
             decisions[arm] = dict(source_m=round(near, 4), destination_m=round(far, 4),
                                   hand_m=round(travel, 4), cost=round(cost, 4))
-            candidates.append((cost, arm))
+            if failed_path:
+                decisions[arm]["previous_path_failed"] = True
+            candidates.append((failed_path, cost, arm))
 
         if not candidates:
-            if any(d["excluded"] == "retry_limit" for d in decisions.values()):
-                raise CallFailed("NotExecuted", "Repeated attempts. Inspect the object and remeasure first.")
+            if retry_error is not None:
+                raise retry_error
             raise CallFailed("NotExecuted", "No confirmed open, empty arm in reach of the requested objects.")
 
         head = host.cameras_now(["head"])["head"]
         # Match the manipulation sequence: inspect support first, then source.
         targets = [support, shape] if support else [shape]
         ranked = []
-        for cost, arm in sorted(candidates):
+        for failed_path, cost, arm in sorted(candidates):
             other = next(a for a in arms if a != arm)
             index = manager.state.view_index(arm)
             q, missed = joints[arm], 0
@@ -132,10 +139,10 @@ class ArmSelector:
                 else:
                     q = preview
             decisions[arm]["unverified_views"] = missed
-            ranked.append((missed, cost, arm))
+            ranked.append((failed_path, missed, cost, arm))
             if not missed:
                 break
-        missed, _, chosen = min(ranked)
+        _, missed, _, chosen = min(ranked)
         host.log(dict(kind="arm_selected", arm=chosen, source=source.id, candidates=decisions,
                       destination=destination.id if support else None, inspect=inspect,
                       arm_gap_m=round(gap, 4), unverified_views=missed, step=host.snap.step))

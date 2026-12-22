@@ -7,6 +7,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from rua_harness.motion.rig import ROBODOJO
+from rua_harness.robot.host import RobotHost
+from rua_harness.robot.results import NotFound
 from rua_harness.vision import hull
 from rua_harness.vision.cameras import Camera, HEAD_FOCAL, HEAD_POSE
 from rua_harness.vision.robotmask import LABELS
@@ -162,3 +164,77 @@ class SceneIdentityTests(TestCase):
     def test_new_colour_at_same_location_is_not_the_original(self):
         self.rgb = [235, 5, 6]
         self.assertNotEqual(self.fresh().id, self.original.id)
+
+    def test_same_frame_miss_keeps_an_obstacle_but_never_an_actionable_pose(self):
+        self.host.scene = self.scene
+        prior = self.fresh()
+        self.visible = []
+        self.assertFalse(self.scene.measure(prior).found)
+        missing, = self.scene.things()
+        self.assertEqual(missing.id, prior.id)
+        self.assertFalse(missing.found)
+        with self.assertRaises(NotFound):
+            _ = missing.center
+        self.assertIsNone(missing.size)
+        self.assertFalse(missing.masks)
+        solid, = RobotHost._solids(self.host)
+        self.assertEqual(solid.center, prior.center[:2])
+        self.advance()
+        self.visible = [replace(self.target, x=-.18)]
+        self.assertFalse(self.scene.measure(missing).found)
+        self.assertEqual(self.scene.missing_ids, {prior.id})
+        self.assertIs(self.scene.records[prior.id].thing, prior)
+        self.advance()
+        self.visible.append(replace(self.target, x=self.target.x+.004))
+        returned = self.scene.measure(missing)
+        self.assertTrue(returned.found)
+        self.assertEqual(returned.id, prior.id)
+        self.assertEqual(returned.seq, self.host.snap.seq)
+        self.assertNotEqual(returned.center, prior.center)
+        self.assertFalse(self.scene.missing_ids)
+
+    def test_wrong_colour_never_recovers_a_lost_id_even_with_identical_position(self):
+        self.visible = []
+        self.assertFalse(self.scene.measure(self.original).found)
+        self.advance()
+        self.visible = [self.target]
+        self.rgb = [230, 8, 5]
+        self.assertFalse(self.scene.measure(self.original).found)
+        self.assertNotEqual(self.fresh().id, self.original.id)
+        self.assertIn(self.original.id, self.scene.missing_ids)
+
+    def test_competing_same_colour_outlines_require_a_new_search(self):
+        original = self.original.masks["head"].pixels
+        x = np.indices(original.shape)[1]
+        cut = np.median(x[original])
+        pieces = [SimpleNamespace(score=.93, mask=original & side)
+                  for side in (x <= cut, x > cut)]
+        with patch.object(self.scene, "segment", return_value=pieces):
+            obj = self.scene.measure(self.original, cams=["head"])
+        self.assertFalse(obj.found)
+        self.assertIn("Competing", obj.why_missing)
+        self.assertIs(self.scene.records[self.original.id].thing, self.original)
+
+    def test_old_mask_does_not_revalidate_a_missing_id(self):
+        self.visible = []
+        self.assertFalse(self.scene.measure(self.original).found)
+        historical = self.scene.measure(self.original.masks["head"], cams=["head"])
+        self.assertNotEqual(historical.seq, self.host.snap.seq)
+        self.assertFalse(self.scene.things()[0].found)
+        self.assertEqual(self.scene.missing_ids, {self.original.id})
+
+    def test_release_transports_obstacle_and_invalidates_old_pose(self):
+        self.host.scene = self.scene
+        move = np.eye(4)
+        move[0, 3] = -.21
+        self.scene._set_down(self.original.id, move)
+        self.assertFalse(self.scene.things()[0].found)
+        solid, = RobotHost._solids(self.host)
+        self.assertAlmostEqual(solid.center[0], self.original.center[0] - .21, places=4)
+        self.assertAlmostEqual(solid.center[1], self.original.center[1], places=4)
+        self.assertEqual(solid.views, 0)
+        self.visible = [replace(self.target, x=self.target.x-.21)]
+        restored = self.scene.measure(self.scene.things()[0])
+        self.assertTrue(restored.found)
+        self.assertEqual(restored.id, self.original.id)
+        self.assertFalse(self.scene.records[restored.id].set_down)

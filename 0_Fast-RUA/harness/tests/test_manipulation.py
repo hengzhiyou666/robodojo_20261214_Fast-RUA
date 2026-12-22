@@ -1,18 +1,23 @@
 """Synthetic feedback exercises the RPC primitives, independently of contact dynamics."""
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 from rua_harness.kernel.host import CallFailed
+from rua_harness.motion import ik
+from rua_harness.motion.chain import arm_chain
 from rua_harness.motion.rig import ROBODOJO
 from rua_harness.motion.pose import rotation_of
 from rua_harness.motion.rim import Plan
 from rua_harness.robot.results import Thing
+from rua_harness.xpl.grasp_state import Carry
 from rua_harness.xpl.manipulation import Manipulation
 from rua_harness.xpl.managed_proxy import Robot
 from rua_harness.xpl.rim_vision import Rim
+from rua_harness.xpl.source_support import SourceSupport
 
 
 class Host:
@@ -55,6 +60,11 @@ class ManipulationTests(unittest.TestCase):
         self.robot = Robot(self.m.dispatch)
         self.item = Thing(7, "vessel", True, (-.2, -.1, .81), .86, (.16, .16, .095), seq=1)
         self.goal = (.15, -.05, .80)
+        # This fixture stubs pickup geometry and has no joint readings.
+        # PlacementPreflightTests below exercise the real X5 chains.
+        check = patch("rua_harness.xpl.manipulation.placement_reachable", return_value=True)
+        self.preflight = check.start()
+        self.addCleanup(check.stop)
         for name, value in [
             ("refine", (Rim(-.2, -.1, .08, .86), None)),
             ("plan", Plan((-.25, -.1, .93), (-.25, -.1, .83), (-.25, -.1, .95), (70., 0., 90.))),
@@ -205,6 +215,11 @@ class ManipulationTests(unittest.TestCase):
         self.assertEqual(result["target"], 9)
         self.assertAlmostEqual(result["pad"][0], .15 - .048)
         self.assertAlmostEqual(result["pad"][2], .865 + .83 - ROBODOJO.table_z + .0065)
+        self.preflight.assert_called_once()
+        checked = self.preflight.call_args.args[2]
+        executed = [args[1] for op, args, _ in self.host.calls if op == "goto"][3:]
+        np.testing.assert_allclose(checked, executed)
+        np.testing.assert_allclose(checked[-2], result["pad"])
         self.assertEqual([args[1] for op,args,_ in self.host.calls if op == "gripper"], ["close","open"])
         self.assertFalse(self.m.carries)
 
@@ -239,6 +254,15 @@ class ManipulationTests(unittest.TestCase):
         with self.assertRaises(CallFailed):
             self.robot.place("left")
 
+    def test_explicit_alternate_view_is_kept_for_the_next_grasp(self):
+        with patch("rua_harness.xpl.manipulation.observe", return_value=(None, None, {})) as observe:
+            self.m.dispatch("side_view", ("right", self.item), {"alternate": True})
+            self.assertEqual(observe.call_args.kwargs["view_index"], 1)
+        self.assertEqual(self.m.state.view_index("right"), 1)
+        self.assertEqual(self.m.state.view_index("left"), 0)
+        self.robot.rim_pick("right", self.item, self.goal)
+        self.assertEqual(self.m.state.view_index("right"), 0)
+
     def test_retry_rotates_view_and_blocks_third_unchanged_pick(self):
         with patch("rua_harness.xpl.grasp_planner.refine", side_effect=ValueError("Views disagree")) as refine:
             for _ in range(2):
@@ -255,6 +279,20 @@ class ManipulationTests(unittest.TestCase):
         self.assertEqual(self.m.state.view_index("right"), 2)
         self.robot.rim_pick("right", self.item, self.goal)
         self.assertEqual(self.m.state.view_index("right"), 0)
+
+    def test_failed_transfer_cannot_be_retried_as_an_unplanned_lift(self):
+        with (patch.object(self.m.planner, "prepare", side_effect=ValueError("No clear approach and carry.")),
+              self.assertRaisesRegex(CallFailed, "No clear approach")):
+            self.robot.pick_object("left", self.item, self.goal)
+        with self.assertRaisesRegex(CallFailed, "destination_id"):
+            self.robot.rim_pick("right", self.item)
+        with self.assertRaisesRegex(CallFailed, "destination_id"):
+            self.robot.pick_object("left", self.item, grasp_mode="pinch")
+        self.assertEqual(self.host.calls, [])
+        self.assertFalse(self.m.carries)
+        self.robot.rim_pick("right", self.item, self.goal)
+        self.assertEqual(self.m.carries["right"].goal, self.goal)
+        self.assertFalse(self.m.state.unreachable)
 
     def test_auto_pinch_remeasures_and_uses_same_compensated_transfer(self):
         item = Thing(8, "part", True, (-.2, -.1, .79), .815, (.07, .04, .05), seq=1,
@@ -339,6 +377,18 @@ class ManipulationTests(unittest.TestCase):
         self.assertEqual(self.m.carries["left"].goal, self.goal)
         self.assertEqual(self.robot.place("left")["status"], "released_unverified")
 
+    def test_source_support_survives_pick_without_cloud_but_stays_out_of_context(self):
+        z = self.host.rig.table_z + .01
+        layer = Thing(8, "base", True, (-.2, -.1, z - .005), z, (.17, .17, .01), seq=1)
+        item = replace(self.item, on="Thing#8", on_z=z)
+        support = SourceSupport(self.host.rig.on_table(z), (layer,))
+        with patch("rua_harness.xpl.grasp_planner.verify_support", return_value=(item, support)):
+            self.robot.rim_pick("left", self.item, self.goal)
+        self.assertIsNone(self.m.carries["left"].payload)
+        self.assertNotIn("support", self.m.context_state()["carries"][0])
+        self.robot.place("left")
+        self.assertIs(self.preflight.call_args.kwargs["support"], support)
+
     def test_pick_object_standalone_pinch_and_deferred_place(self):
         item = Thing(8, "part", True, (-.2, -.1, .79), .815, (.07, .04, .05), seq=1,
                      step=0, views=["head", "left_wrist"], grip_yaw=30., err_mm=2.)
@@ -372,3 +422,74 @@ class ManipulationTests(unittest.TestCase):
               self.assertRaisesRegex(CallFailed, "inside the fitted opening")):
             self.robot.pick_object("left", self.item)
         self.assertFalse(any(n == "gripper" for n, *_ in self.host.calls))
+
+
+class PlacementPreflightTests(unittest.TestCase):
+    """Loaded wrist near the left edge, with no motion bridge or perception service."""
+
+    def setUp(self):
+        host = self.host = Host()
+        host.chains = {a: arm_chain(a) for a in host.rig.arms}
+        left = np.array([.31828, 1.57870, 1.30284, -1.11291, -.03774, 1.36901])
+        right = np.array([0., 1.5, 1.5, -1.5, 0., 0.])
+        host.now = SimpleNamespace(arms={"left": SimpleNamespace(joints=left),
+                                         "right": SimpleNamespace(joints=right)})
+        host.hand = host.chains["left"].grasp_pose(left)
+        self.m = Manipulation(host)
+        self.robot = Robot(self.m.dispatch)
+        self.near = (-.10, -.145, .833)
+        self.carry = Carry((.029, -.051, .034), self.near, .879, .057,
+                           (79.35, 30., 90.), 7, None)
+        self.m.carries["left"] = self.carry
+
+    def test_deferred_far_goal_rejected_before_rise_then_near_goal_succeeds(self):
+        self.carry.goal = None
+        before = self.m.state.snapshot()["carries"]
+        with self.assertRaisesRegex(CallFailed, "placement and retreat path") as error:
+            self.robot.place("left", (.236, -.228, .833))
+        self.assertEqual(error.exception.kind, "NotExecuted")
+        self.assertEqual(self.host.calls, [])
+        self.assertEqual(self.m.state.snapshot()["carries"], before)
+        self.assertIsNone(self.m.last_release)
+        result = self.robot.place("left", self.near)
+        self.assertEqual(result["status"], "released_unverified")
+        self.assertEqual([op for op, *_ in self.host.calls],
+                         ["goto", "goto", "goto", "gripper", "goto", "look"])
+        np.testing.assert_allclose(result["pad"], (-.071, -.196, .8735))
+
+    def test_retreat_blocked_by_source_support_prevents_entire_placement(self):
+        # No depth cloud is needed to check a previously measured pickup surface.
+        support = Mock()
+        support.clear.side_effect = [True, True, True, False]
+        self.carry.support = support
+        with self.assertRaisesRegex(CallFailed, "retreat path"):
+            self.robot.place("left")
+        samples = [call.args[1] for call in support.clear.call_args_list]
+        self.assertEqual(len(samples), 4)
+        np.testing.assert_array_equal(samples[0][0], self.host.now.arms["left"].joints)
+        for first, second in zip(samples, samples[1:]):
+            np.testing.assert_array_equal(first[-1], second[0])
+        self.assertEqual(self.host.calls, [])
+        self.assertIs(self.m.carries["left"], self.carry)
+        self.assertFalse(self.carry.opening)
+        self.assertIsNone(self.m.last_release)
+
+    def test_lower_support_checks_only_transfer_descent_and_retreat(self):
+        self.carry.goal = (*self.near[:2], self.host.rig.table_z)
+        with patch.object(ik, "line_path", wraps=ik.line_path) as lines:
+            self.robot.place("left")
+        self.assertEqual(lines.call_count, 3)
+        checked = [call.args[3][:3, 3] for call in lines.call_args_list]
+        executed = [args[1] for op, args, _ in self.host.calls if op == "goto"]
+        np.testing.assert_allclose(checked, executed)
+
+    def test_wrist_drift_or_invalid_other_arm_feedback_prevents_motion(self):
+        self.host.hand[:3, :3] = rotation_of(90., 45., 0.)
+        with self.assertRaisesRegex(CallFailed, "orientation"):
+            self.robot.place("left")
+        self.host.hand[:3, :3] = rotation_of(*self.carry.angles)
+        self.host.now.arms["right"].joints[1] = np.nan
+        with self.assertRaisesRegex(CallFailed, "arm positions"):
+            self.robot.place("left")
+        self.assertEqual(self.host.calls, [])
+        self.assertIs(self.m.carries["left"], self.carry)

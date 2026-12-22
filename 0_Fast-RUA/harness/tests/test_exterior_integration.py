@@ -13,6 +13,7 @@ from rua_harness.motion.pose import rotation_of
 from rua_harness.motion.rig import ROBODOJO
 from rua_harness.robot.results import Thing
 from rua_harness.vision.cloud import GraspScene, ObjectCloud
+from rua_harness.vision.pinch_proposals import PinchEvidence
 from rua_harness.xpl.manipulation import Manipulation
 
 
@@ -85,6 +86,16 @@ class ExteriorIntegration(TestCase):
         self.drift = .003
         with self.assertRaisesRegex(CallFailed, "Unsafe exterior contact"):
             self.pick(.06)
+        self.assertNotIn("gripper", self.moves)
+        self.assertFalse(self.robot.carries)
+
+    def test_background_refusal_asks_for_visual_review_and_advances_view(self):
+        evidence = PinchEvidence()
+        with (patch.object(evidence, "clear", return_value=False),
+              patch("rua_harness.xpl.grasp_planner.pinch_proposals", return_value=evidence)):
+            with self.assertRaisesRegex(CallFailed, "Review the wrist and head views"):
+                self.pick(.06)
+        self.assertEqual(self.robot.state.view_index("right"), 1)
         self.assertNotIn("gripper", self.moves)
         self.assertFalse(self.robot.carries)
 

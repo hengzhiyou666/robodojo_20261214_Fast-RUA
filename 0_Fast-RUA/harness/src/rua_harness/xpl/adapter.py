@@ -18,7 +18,7 @@ from typing import Any
 from ..motion.driver import EpisodeOver
 from ..state import STATUS_KEY
 from .bridge import Bridge
-from .policy_input import managed_context_enabled, policy_observation, terminal_record
+from .policy_input import local_instruction_enabled, managed_context_enabled, policy_observation, terminal_record
 
 #: The checkout this package lives in; relative result paths are taken from here.
 RUA_HARNESS_ROOT = Path(__file__).resolve().parents[3]
@@ -55,6 +55,7 @@ class PolicyHost:
     def __init__(self, cfg: dict[str, Any]):
         self.cfg = dict(cfg or {})
         self.managed_context = managed_context_enabled(self.cfg)
+        self.local_instruction = local_instruction_enabled(self.cfg)
         self._bridge_type = _ManagedBridge if self.managed_context else Bridge
         self.poll_s = float(self.cfg.get("poll_s") or 20.0)
         if os.environ.get("HEADLESS") == "0":
@@ -96,7 +97,7 @@ class PolicyHost:
     def update_obs(self, obs: dict[str, Any]) -> None:
         if self.managed_context:
             try:
-                obs = policy_observation(obs, step=self.bridge.actions_out)
+                obs = policy_observation(obs, step=self.bridge.actions_out, local_instruction=self.local_instruction)
             except Exception:
                 # Release both get_action and any in-flight act before reporting the bad RPC.
                 self.last_obs = {}

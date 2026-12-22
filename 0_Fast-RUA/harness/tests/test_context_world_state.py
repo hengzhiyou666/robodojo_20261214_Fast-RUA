@@ -65,7 +65,7 @@ class RobotContextTests(unittest.TestCase):
         self.assertNotIn("0.8800", system)
         self.assertIn("right manual grasp misses=2 blocked poses=1 last miss=(0.2000,0.1000,0.8800)", latest)
         self.assertIn("place_object('left')", latest)
-        for status, hint in (("miss", "measure_object"), ("empty", "pick_and_place"),
+        for status, hint in (("miss", "measure_object"), ("empty", "other hand's load"),
                              ("manual_load", "No saved offset"), ("uncertain", "verify_grasp"),
                              ("recovery", "recover")):
             right.update(status=status, misses=1, blocked=0)
@@ -75,6 +75,18 @@ class RobotContextTests(unittest.TestCase):
             self.assertEqual("last miss=" in latest, status == "miss")
         self.session.private_terminal_feedback = True
         self.assertEqual(prompt(), ("rules", "goal"))
+
+    def test_empty_hand_open_advice_requires_feedback_not_just_a_close_command(self):
+        self.arm.holding = False
+        snapshot = dict(tools=[dict(arm="left", status="empty")], carries=[], failures=[])
+        self.session.manipulation = SimpleNamespace(context_state=lambda: snapshot)
+        self.arm.goal, self.arm.gripper = 0., .8
+        self.assertNotIn("action=open", self.snapshot() + self.ctx.tool_prompt)
+        self.assertIn("pick_and_place", self.ctx.tool_prompt)
+        self.arm.gripper = .01
+        self.assertIn("action=open", self.snapshot())
+        self.assertIn("action=open", self.ctx.tool_prompt)
+        self.assertNotIn("pick_and_place", self.ctx.tool_prompt)
 
     def test_high_level_retry_limit_promotes_fallback_only_while_empty(self):
         snapshot = self.with_carry()

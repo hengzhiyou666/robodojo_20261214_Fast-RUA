@@ -1,0 +1,7 @@
+.smoke-deps/
+review/
+smoke/run-*/
+pilot50/run-*/
+smoke/log-*.txt
+server-paste.txt
+qwen35-smoke.zip

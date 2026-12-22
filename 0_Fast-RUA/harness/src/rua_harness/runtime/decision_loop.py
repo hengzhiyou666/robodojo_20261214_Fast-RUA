@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 import json
 import re
+from typing import NamedTuple
 
 # Leave observations, verification, deliberate recovery and finish available.
 _ACTIONS = frozenset({"python", "pick_object", "pick_and_place", "place_object", "scan_scene"})
@@ -18,6 +19,13 @@ _STALLED = ("No progress. Check the load and current scene, then change viewpoin
             "arm or strategy. Use a listed tool with fresh measurements.")
 
 _READS = {"find_objects", "scan_scene", "inspect_object", "measure_object", "observe_scene", "verify_placement"}
+
+
+class _GraspCheck(NamedTuple):
+    frame: tuple
+    reading: tuple | None
+    turn: int
+    repeated: bool
 
 
 class ObservationWindow:
@@ -108,6 +116,28 @@ class DecisionLoopDetector:
         self._measured: deque[int] = deque()
         self._stale_reads: deque[bool] = deque(maxlen=3)
         self._measure_paused = False
+        self._grasp_turn = 0
+        self._checks: dict[str, _GraspCheck] = {}
+
+    def record_grasp(self, name, args, error, frame, reading):
+        """Age the per-hand check window on every decision, including refusals."""
+        self._grasp_turn += 1
+        self._checks = {arm: check for arm, check in self._checks.items()
+                        if check.frame == frame and self._grasp_turn - check.turn <= 2}
+        arm = args.get("arm")
+        if error or arm not in ("left", "right"):
+            return
+        if name == "recover" and args.get("action") == "inspect":
+            self._checks.pop(arm, None)
+        if name == "verify_grasp":
+            prior = self._checks.get(arm)
+            repeated = prior is not None and prior.reading == reading
+            self._checks[arm] = _GraspCheck(frame, reading, self._grasp_turn, repeated)
+
+    def paused_grasps(self, frame):
+        """Two identical checks suspend only that hand for the next two decisions."""
+        return {arm for arm, check in self._checks.items()
+                if check.repeated and check.frame == frame and self._grasp_turn - check.turn < 2}
 
     @property
     def needs_refresh(self) -> bool:
@@ -166,6 +196,9 @@ class DecisionLoopDetector:
             self._recent.clear()
             self._blocked.clear()
             self.hint = ""
+            return
+        if name == "place_object" and error and error.startswith(("Invalid arguments:", "Invalid call:")):
+            # An invalid arm is not a failed placement. Keep the legal arm available.
             return
 
         # Keep only fingerprints, never whole cells, observations or traceback text.

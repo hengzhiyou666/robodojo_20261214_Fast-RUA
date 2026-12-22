@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import product
+import os
 from time import monotonic
 
 import numpy as np
@@ -18,6 +19,14 @@ from ..motion.rig import Rig
 from ..robot.results import Thing
 from .robotmask import FINGER_LIMIT, load_model
 from .wrist_graspgen import generate
+
+
+BACKGROUND_COLLISION_ENV = "RUA_GRASP_BACKGROUND_COLLISION"
+
+
+def background_collision_enabled() -> bool:
+    """An invalid override retains the full collision checks."""
+    return os.getenv(BACKGROUND_COLLISION_ENV, "0") != "0"
 
 
 @dataclass(frozen=True)
@@ -137,7 +146,7 @@ def _scene(rig, thing, scene_provider):
     return scene
 
 
-def _filter(rig, thing, pool, evidence, event):
+def _filter(rig, thing, pool, evidence, event, *, collision_enabled):
     poses = pool["grasp_world"]
     rotations = poses[:, :3, :3]
     pads = poses[:, :3, 3] + rig.grasp_reach * rotations[:, :, 0]
@@ -145,15 +154,23 @@ def _filter(rig, thing, pool, evidence, event):
     # The worker guarantees a straight approach at fixed orientation.
     # Distance from the plane is affine over this segment for every vertex.
     clearance = np.minimum(table_clearance(rig, pads, rotations), table_clearance(rig, pres, rotations))
-    free = pool["occupied_voxels"] == 0
+    occupied = pool["occupied_voxels"] != 0
+    free = ~occupied if collision_enabled else np.ones(len(poses), dtype=bool)
     table_ok = clearance >= TABLE_MARGIN_M
     risk = pool["risk"]
-    scores = pool["confidence"] - risk
-    useful = (risk >= 0) & (risk <= 1) & (scores > 0)
+    confidence = pool["confidence"]
+    valid_risk = (risk >= 0) & (risk <= 1)
+    if collision_enabled:
+        scores = confidence - risk
+        useful = valid_risk & (scores > 0)
+    else:
+        # Background risk only reduces priority while its veto is disabled.
+        scores = confidence * (1 - risk)
+        useful = valid_risk & (confidence > 0)
     radius = np.linalg.norm(thing.size) / 2 + PAD_LENGTH_M
     near = np.linalg.norm(pads - thing.center, axis=1) <= radius
     event.update(generated=len(poses), table_rejected=int((~table_ok).sum()),
-                 background_rejected=int((~free).sum()), sweep_rejected=0,
+                 background_occupied=int(occupied.sum()), background_rejected=int((~free).sum()), sweep_rejected=0,
                  off_target=int((~near).sum()), unscored=int((~useful).sum()))
     proposals = []
     for i in np.flatnonzero(free & table_ok & useful & near):
@@ -168,7 +185,9 @@ def _filter(rig, thing, pool, evidence, event):
 def pinch_proposals(rig: Rig, thing: Thing, *, scene_provider, log) -> PinchEvidence:
     """Run at most one depth and one grasp inference for the current wrist view."""
     started = monotonic()
-    event = dict(kind="pinch_graspgenx", input="wrist_rgb_da3", background="unavailable")
+    collision_enabled = background_collision_enabled()
+    event = dict(kind="pinch_graspgenx", input="wrist_rgb_da3", background="unavailable",
+                 background_collision_enabled=collision_enabled)
     evidence = PinchEvidence()
     try:
         scene = _scene(rig, thing, scene_provider)
@@ -177,13 +196,14 @@ def pinch_proposals(rig: Rig, thing: Thing, *, scene_provider, log) -> PinchEvid
         # geometric test distinguish obstacles from support depth noise.
         threshold = rig.table_z + max(TABLE_MARGIN_M, cloud.plane_p90_abs_m)
         obstacles = background[background[:, 2] > threshold]
-        evidence = PinchEvidence(_obstacles=obstacles, _reach=rig.grasp_reach)
+        if collision_enabled:
+            evidence = PinchEvidence(_obstacles=obstacles, _reach=rig.grasp_reach)
         event.update(background="wrist_rgb_da3", background_points=len(background),
                      obstacle_points=len(obstacles), estimated_points=len(cloud.xyz_m),
                      plane_median_abs_m=float(cloud.plane_median_abs_m),
                      plane_p90_abs_m=float(cloud.plane_p90_abs_m))
         pool = generate(cloud.xyz_m, background, timeout=40)
-        evidence.proposals = _filter(rig, thing, pool, evidence, event)
+        evidence.proposals = _filter(rig, thing, pool, evidence, event, collision_enabled=collision_enabled)
         event["status"] = "proposed" if evidence.proposals else "no_match"
     except Exception as exc:
         # Even when the isolated generator is unavailable, retain a validated
