@@ -13,7 +13,7 @@ import re
 from typing import TYPE_CHECKING, Callable
 
 from ...robot.results import Grip, Move, Thing
-from .scene_memory import SceneMemory
+from .scene_memory import SceneMemory, observed_category, observed_color, observed_support
 
 if TYPE_CHECKING:
     from ...kernel.host import CellResult, Dispatch
@@ -58,10 +58,11 @@ def _measurements(host, missing: set[int]) -> tuple[list[str], dict[int, Thing]]
                            for x in obj.center_xyz)):
             continue
         current[obj.id] = obj
-        if len(lines) >= 4:
-            continue
-        # Text prompts supplied by cells are arbitrary. Identify objects by
-        # their public measurement id, without copying those prompts.
+    if current and snap.pictures_behind:
+        views = ", ".join(f"views={len(obj.views)} uncertain" for obj in list(current.values())[:4])
+        return [f"Delayed estimates withheld ({views}). Refresh before using object IDs."], {}
+    # Keep prompt size bounded in a crowded scene without limiting the memory.
+    for obj in list(current.values())[:8]:
         line = f"object_id={obj.id} center={_xyz(obj.center_xyz)}"
         if obj.size and all(math.isfinite(x) for x in obj.size):
             line += f" size={_xyz(obj.size)}"
@@ -72,9 +73,15 @@ def _measurements(host, missing: set[int]) -> tuple[list[str], dict[int, Thing]]
         line += f" views={len(obj.views)}"
         if len(obj.views) < 2 or obj.warning:
             line += " uncertain"
+        color = observed_color(snap, obj)
+        category = observed_category(obj)
+        line += f" appearance={color or 'unknown'} category={category or 'unknown'}"
+        line += f" support_estimate={observed_support(obj, current)}"
         lines.append(line)
     if lines:
-        lines.insert(0, "Current object IDs and estimates:")
+        lines.insert(0, "Current object IDs and estimates (appearance and category are visual cues):")
+    if len(current) > 8:
+        lines.append(f"{len(current) - 8} other measured objects omitted from this summary.")
     if stale:
         lines.append(f"{stale} stale measurements omitted. Refresh only if a required object is missing.")
     return lines, current

@@ -123,11 +123,11 @@ class ContextManager:
         tools = actions.tools(base_tools)
         messages = self.for_prompt(conversation, tools, recovery=actions.guidance,
                                    transfer_hint=actions.transfer_hint, review_hint=actions.review_hint,
-                                   paused=actions.paused, remaining_turns=remaining_turns)
+                                   next_step=actions.next_step, paused=actions.paused, remaining_turns=remaining_turns)
         return tools, messages
 
     def for_prompt(self, conversation: Conversation, tools=(), *, recovery="", paused=(),
-                   registered=None, remaining_turns=None, transfer_hint="", review_hint="") -> list[dict]:
+                   registered=None, remaining_turns=None, transfer_hint="", review_hint="", next_step="") -> list[dict]:
         if registered is None and tools:
             registered = {t["function"]["name"] for t in tools}.union(paused)
         view = project(conversation, self.forgotten, self.dropped)
@@ -137,7 +137,7 @@ class ContextManager:
         task_state = self.progress.render()
         remaining = (f"Decision replies left, including this one: {remaining_turns}."
                      if remaining_turns is not None else "")
-        state = "\n".join(t for t in (self.robot.render(), task_state, remaining) if t)
+        state = "\n".join(t for t in (self.robot.render(), task_state, next_step, remaining) if t)
         system = view.messages[0]
         priorities = review_hint or "\n".join(t for t in (self.robot.tool_prompt, transfer_hint) if t)
         instructions, guidance = _current_policy(system["content"], priorities, recovery, tools, paused)

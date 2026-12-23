@@ -7,7 +7,9 @@ from dataclasses import dataclass
 from math import dist, isfinite
 from numbers import Real
 
+from ..finish_requirements import _SCORING
 from .object_memory import ObjectMemory
+from .scene_memory import ordered_stack_category
 
 
 def _id(value):
@@ -35,7 +37,8 @@ class _Release:
 
 
 def _current_objects(host, review, manipulation, missing):
-    if getattr(host, "snap", None) is None or review is None:
+    snap = getattr(host, "snap", None)
+    if snap is None or review is None or getattr(snap, "pictures_behind", 0):
         return {}
     objects = host._things()
     if not isinstance(objects, (list, tuple)) or not objects:
@@ -48,7 +51,7 @@ def _current_objects(host, review, manipulation, missing):
     if isinstance(carries, dict):
         ids.difference_update(getattr(c, "source", None) for c in carries.values())
     return {o.id: o for o in objects if o.id in ids and type(o.id) is int and o.id > 0
-            and all(m.seq == host.snap.seq and (cam not in getattr(o, "frame_ids", {})
+            and all(m.seq == snap.seq and (cam not in getattr(o, "frame_ids", {})
                     or getattr(m, "frame_id", None) == o.frame_ids[cam])
                     for cam, m in o.masks.items())}
 
@@ -71,11 +74,31 @@ class TaskProgressManager:
         self.review_due = False
         self._group_review = None
         self._candidates = ""
+        self._frame = None
 
     @property
     def group_reviewed(self):
         """The current full-scene evidence has had a final placement review."""
         return self._group_review is not None
+
+    def group_next_pair(self, session, review, constraints, *, missing=()):
+        """Return a current advisory (source_id, support_id) for an explicit color order."""
+        if not self.memory.enabled or constraints.top_first is None or not constraints.color_order:
+            return None
+        if constraints.group_size and constraints.group_size != len(constraints.color_order):
+            return None
+        host = session.host
+        snap = host.snap
+        manipulation = getattr(session, "manipulation", None)
+        if (self._frame != (snap.seq, snap.step) or getattr(snap, "pictures_behind", 0)
+                or getattr(manipulation, "carries", None)):
+            return None
+        current = _current_objects(host, review, manipulation, missing)
+        text = getattr(session, "instruction", "")
+        description = _SCORING.split(text.casefold(), maxsplit=1)[0] if isinstance(text, str) else ""
+        category = ordered_stack_category(description)
+        order = constraints.color_order[::-1] if constraints.top_first else constraints.color_order
+        return self.memory.next_color_layer(snap, current, order, category)
 
     def update(self, name, args, error, session, review, *, missing=(), relation_verified=None, searched=()):
         """Read public host state after scene refresh, even if retreat subsequently failed."""
@@ -86,7 +109,10 @@ class TaskProgressManager:
             self._recent.append(event)
             self.checked = False
 
-        current = _current_objects(getattr(session, "host", None), review, manipulation, missing)
+        host = getattr(session, "host", None)
+        current = _current_objects(host, review, manipulation, missing)
+        snap = getattr(host, "snap", None)
+        self._frame = (snap.seq, snap.step) if snap is not None else None
         rejected = bool(error and error.startswith(("Invalid arguments:", "Invalid call:")))
         verified = (_id(args.get("destination_id")) if name == "verify_placement" and not error
                     and isinstance(args, dict) else None)

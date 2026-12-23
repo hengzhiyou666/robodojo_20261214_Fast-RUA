@@ -30,10 +30,11 @@ Plan the destination and relation before lifting. Respect collision checks. Neve
 Use rim for one wall of a visibly open round container, pinch for opposing exterior faces, auto for planner selection.
 
 <!-- when pick_and_place -->
-For a known transfer call pick_and_place with arm, source_id and destination_id. It remeasures the support, compensates grasp offset and retreats.
+When both identities are confirmed for a requested transfer, call pick_and_place. It refreshes measurements, checks the path and retreats. Measure again only to resolve a specific uncertainty or after a change.
+Use the current numeric ID of the moving object as source_id and the different numeric ID of its stationary support as destination_id. The table surface, color words and coordinates are invalid destination IDs.
 
 <!-- when pick_object -->
-Use pick_object for a separate lift. Set lift_height_m for minimum upward travel.
+Use pick_object when the task asks for a separate lift, or when the next step requires a held object. Set lift_height_m for minimum upward travel.
 Check the object itself after lifting. Hand travel alone cannot confirm success.
 
 <!-- when pick_and_place.relation.hang pick_object.relation.hang place_object.relation.hang -->

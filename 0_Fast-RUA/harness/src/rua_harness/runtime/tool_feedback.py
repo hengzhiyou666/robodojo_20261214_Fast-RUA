@@ -68,6 +68,8 @@ def _problems(spec, args):
             values[key] = value
         else:
             issues.append(f"Invalid {key} ({_expected(field)}).")
+            if key == "destination_id" and field.get("type") == "integer":
+                issues.append("Use the current numeric object ID of the stationary support.")
     if args.keys() - fields.keys():
         allowed = ", ".join(fields) or "none"
         issues.append(f"Remove extra fields. Allowed fields are {allowed}.")

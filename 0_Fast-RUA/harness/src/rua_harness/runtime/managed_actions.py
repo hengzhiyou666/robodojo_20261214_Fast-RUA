@@ -269,6 +269,12 @@ class ManagedActions:
                 blocked.update(("verify_grasp", "recover", "inspect_object", "measure_object", "python"))
         if not self.session.manipulation.carries:
             blocked.add("place_object")
+            if self.ordered_pair:
+                # Use the transfer planner for a confirmed next pair. Preserve
+                # sensing and recovery in case a measurement or path fails.
+                blocked.update(("contact_move", "python", "verify_grasp"))
+                if not self.memory.alternate:
+                    blocked.add("pick_object")
         blocked.update(name for name, fields in limits.items() if not all(fields.values()))
         if self.loop.measure_paused:
             blocked.add("measure_object")
@@ -346,7 +352,7 @@ class ManagedActions:
         elif self._search_required:
             priority = {"find_objects", "scan_scene", "measure_object"}
         elif self.transfer_ready:
-            priority = {"pick_and_place", "pick_object"}
+            priority = {"pick_and_place"}
         elif self.loop.measure_paused:
             priority = {"scan_scene", "pick_and_place", "inspect_object", "pick_object", "recover"}
         elif self.loop.restricted:
@@ -493,13 +499,34 @@ class ManagedActions:
 
     @property
     def transfer_ready(self):
-        if self._search_required or (self.memory.active and not self.memory.destination):
+        if (self.guard.constraints.keep_holding or self._search_required
+                or (self.memory.active and not self.memory.destination)):
             return False
         return (not self.session.manipulation.carries and len(self.progress.visible_ids) >= 2
                 and bool(self.progress.remaining_ids) and not self.occluded)
 
     @property
+    def ordered_pair(self):
+        if (not self.memory.enabled or not self.transfer_ready
+                or not self.guard.constraints.color_order
+                or any(not hand.free for hand in self._hands().values())):
+            return None
+        return self.progress.group_next_pair(self.session, self.api.review, self.guard.constraints,
+                                             missing=self.missing_ids)
+
+    @property
+    def next_step(self):
+        if (pair := self.ordered_pair) and any(t["function"]["name"] == "pick_and_place" for t in self.active_tools):
+            source, support = pair
+            return (f"Next ordered transfer from current evidence. Moving object source_id={source}. "
+                    f"Stationary support destination_id={support}. Use pick_and_place and check the result.")
+        return ""
+
+    @property
     def transfer_hint(self):
+        if self.ordered_pair and "pick_and_place" not in self.paused:
+            return ("The next source and support are identified in the current observation. "
+                    "Use pick_and_place with those IDs. Keep the bottom object on the table.")
         if self.transfer_ready and "pick_and_place" not in self.paused:
             return ("For a requested transfer with identified objects, use <function=pick_and_place> "
                     "with source_id, destination_id and arm=auto. It remeasures both. "
@@ -522,6 +549,8 @@ class ManagedActions:
         pair_hint = self.guard.transfer_hint(self.progress.visible_ids)
         if self.final_review:
             return self.protocol_hint
+        if self.ordered_pair and not self.memory.alternate:
+            return "\n".join(x for x in (self.protocol_hint, pair_hint) if x)
         return "\n".join(x for x in (self.protocol_hint, self.loop.hint, scene_hint, grip_hint, pair_hint,
                                      self.guard.hint) if x)
 

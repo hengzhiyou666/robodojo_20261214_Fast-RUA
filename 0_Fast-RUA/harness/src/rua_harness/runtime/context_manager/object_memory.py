@@ -5,40 +5,13 @@ Only a current, unambiguous Thing can become an actionable source or support.
 """
 from __future__ import annotations
 
-from colorsys import rgb_to_hsv
 from dataclasses import dataclass
 from math import dist
 import re
 
 import numpy as np
 
-
-def _solid_color(snap, obj):
-    """A coarse appearance cue from this public outline. Abstain near color boundaries."""
-    mask = getattr(obj, "masks", {}).get("head")
-    pixels = getattr(mask, "pixels", None)
-    rgb = getattr(snap, "images", {}).get("head")
-    if (getattr(snap, "pictures_behind", 0) or getattr(obj, "warning", None)
-            or not isinstance(rgb, np.ndarray) or rgb.dtype != np.uint8 or rgb.ndim != 3 or rgb.shape[2] != 3
-            or not isinstance(pixels, np.ndarray) or pixels.dtype != bool or pixels.shape != rgb.shape[:2]
-            or mask.seq != snap.seq or getattr(mask, "robot_share", 0) > .1):
-        return None
-    values = rgb[pixels]
-    if len(values) < 64:
-        return None
-    sample = values[::max(1, len(values) // 512)].astype(float) / 255
-    median = np.median(sample, axis=0)
-    hue, sat, value = rgb_to_hsv(*median)
-    if sat < .55 or value < .35 or np.mean(np.max(abs(sample - median), axis=1) < .19) < .85:
-        return None
-    angle = 360 * hue
-    if angle < 10 or angle > 350:
-        return "red"
-    for low, high, name in ((20, 45, "orange"), (52, 68, "yellow"), (96, 150, "green"),
-                            (171, 185, "cyan"), (210, 248, "blue"), (266, 285, "purple")):
-        if low <= angle <= high:
-            return name
-    return None
+from .scene_memory import observed_category, observed_color
 
 
 def common_support_goal(instruction):
@@ -178,7 +151,7 @@ class ObjectMemory:
             track = self._current[key]
             if track in self._disputed_colors:
                 continue
-            color = _solid_color(snap, current[key])
+            color = observed_color(snap, current[key])
             if color and self._colors.setdefault(track, color) != color:
                 self._disputed_colors.add(track)
                 self._colors.pop(track, None)
@@ -196,6 +169,37 @@ class ObjectMemory:
         expected = order[::-1] if constraints.top_first else order
         return any(self._colors.get(t) in order and self._colors[t] != color
                    for t, color in zip(self._placed_as, expected))
+
+    def next_color_layer(self, snap, current, order, category):
+        """Advise only a unique measured pair for the next layer."""
+        if not self.enabled or self.repair or self.carrying or len(order) < 2:
+            return None
+
+        colors = {}
+        for key in self.sources:
+            obj = current.get(key)
+            if (obj is None or obj.on != "table" or self._current[key] in self._disputed_colors
+                    or (category is not None and observed_category(obj) != category)):
+                continue
+            if color := observed_color(snap, obj):
+                colors.setdefault(color, []).append(key)
+
+        if self.active:
+            count = len(self._placed_as)
+            if (not self.rechecked or not 2 <= count < len(order) or self.destination not in current
+                    or current[self.destination].warning):
+                return None
+            if tuple(self._colors.get(track) for track in self._placed_as) != order[:count]:
+                return None
+            source = colors.get(order[count], [])
+            support = [self.destination]
+        else:
+            source, support = colors.get(order[1], []), colors.get(order[0], [])
+        if len(source) != 1 or len(support) != 1 or source == support:
+            return None
+        if _same_outline(current[source[0]], current[support[0]]):
+            return None
+        return source[0], support[0]
 
     @property
     def evidence(self):

@@ -3,14 +3,111 @@
 from __future__ import annotations
 
 from collections import OrderedDict, deque
+from colorsys import rgb_to_hsv
 from dataclasses import dataclass
 import json
 from math import dist, isfinite
 from numbers import Real
+import re
+
+import numpy as np
 
 _OCCUPIES = {"on", "inside", "slot", "hang"}
 _RELATIONS = _OCCUPIES | {"beside", "aligned"}
 _PLACEMENTS = {"place_object", "pick_and_place", "align_and_insert", "verify_placement"}
+
+# Use only known nouns from successful detector prompts. A search query is
+# arbitrary model text, and any color words it contains remain unverified.
+_CATEGORY_ALIASES = {
+    "block": "block", "brick": "block", "cube": "block",
+    **{noun: noun for noun in (
+        "apple", "basket", "bottle", "bowl", "box", "can", "container", "cup", "cylinder",
+        "drawer", "fruit", "handle", "lid", "mug", "pad", "peg", "plate", "ring", "rod",
+        "slot", "sphere", "spoon", "switch", "tool", "tray",
+    )},
+}
+_CATEGORY_NAMES = {
+    surface: category for noun, category in _CATEGORY_ALIASES.items()
+    for surface in (noun, noun + ("es" if noun.endswith(("x", "ch")) else "s"))
+}
+_STACK_OBJECT = re.compile(
+    r"\b(?:stack|nest|pile) (?:(?:all|every|the|specified|these|colored|coloured|"
+    r"two|three|four|five|six|seven|eight|nine|ten|[0-9]+) +)*("
+    + "|".join(sorted(_CATEGORY_NAMES, key=len, reverse=True)) + r")\b"
+)
+_COLOR_BANDS = (
+    (0, 12, "red"), (348, 360, "red"), (16, 43, "orange"), (48, 72, "yellow"),
+    (90, 150, "green"), (166, 194, "cyan"), (211, 249, "blue"), (267, 289, "purple"),
+    (303, 324, "magenta"),
+)
+_COLOR_WORDS = {color for _, _, color in _COLOR_BANDS} | {
+    "black", "white", "grey", "gray", "brown", "pink", "teal", "violet", "beige",
+}
+
+
+def observed_category(obj):
+    """A measured detector category cue, excluding raw or free-form query text."""
+    label = getattr(obj, "label", "")
+    if not isinstance(label, str) or len(label) > 48:
+        return None
+    words = label.casefold().split()
+    if len(words) == 2 and words[0] in _COLOR_WORDS:
+        words = words[1:]
+    return _CATEGORY_NAMES.get(words[0]) if len(words) == 1 else None
+
+
+def ordered_stack_category(instruction):
+    """Find a named member class only when public stacking phrases agree."""
+    categories = {_CATEGORY_NAMES[noun] for noun in _STACK_OBJECT.findall(instruction)}
+    return next(iter(categories)) if len(categories) == 1 else None
+
+
+def _mask_color(snap, obj, camera, mask):
+    rgb = getattr(snap, "images", {}).get(camera)
+    pixels = getattr(mask, "pixels", None)
+    if (not isinstance(rgb, np.ndarray) or rgb.dtype != np.uint8 or rgb.ndim != 3 or rgb.shape[2] != 3
+            or not isinstance(pixels, np.ndarray) or pixels.dtype != bool or pixels.shape != rgb.shape[:2]
+            or mask.seq != snap.seq or getattr(mask, "robot_share", 0) > .1
+            or (camera in obj.frame_ids and obj.frame_ids[camera] != getattr(mask, "frame_id", None))):
+        return None
+    locations = np.flatnonzero(pixels)
+    if len(locations) < 64:
+        return None
+    y, x = np.unravel_index(locations[::max(1, (len(locations) + 383) // 384)], pixels.shape)
+    sample = rgb[y, x] / 255.
+    votes = {}
+    for pixel in sample:
+        hue, saturation, value = rgb_to_hsv(*pixel)
+        if saturation < .29 or value < .26:
+            continue
+        for low, high, color in _COLOR_BANDS:
+            if low <= 360 * hue < high:
+                votes[color] = votes.get(color, 0) + 1
+                break
+    # Count unclassified and competing pixels against ambiguous colors.
+    return next((color for color, count in votes.items() if count >= .83 * len(sample)), None)
+
+
+def observed_color(snap, obj):
+    """Color appearance from current masked RGB, never from the search words."""
+    if (getattr(snap, "pictures_behind", 0) or obj.warning or obj.seq != snap.seq or obj.step != snap.step):
+        return None
+    verified = {_mask_color(snap, obj, camera, mask) for camera, mask in obj.masks.items()}
+    verified.discard(None)
+    return next(iter(verified)) if len(verified) == 1 else None
+
+
+def observed_support(obj, measured):
+    """Display only current support IDs and structured support estimates."""
+    if obj.on == "table":
+        return "table"
+    if obj.on in ("held by left", "held by right"):
+        return obj.on
+    if match := re.fullmatch(r"Thing#([1-9][0-9]{0,5})", obj.on):
+        support = int(match[1])
+        if support != obj.id and support in measured:
+            return f"#{support}"
+    return "unknown"
 
 
 def _id(value):
@@ -27,6 +124,8 @@ class Observation:
     frame: tuple[int, int]
     center: tuple[float, float, float]
     grip_yaw: float | None  # Estimated closing direction, not a full object orientation.
+    color: str | None = None
+    category: str | None = None
 
 
 @dataclass
@@ -119,11 +218,12 @@ class SceneMemory:
             if snap.pictures_behind or not _id(key) or obj.on.startswith("held"):
                 continue
             yaw = obj.grip_yaw
-            pose = Observation(turn, (obj.seq, obj.step), tuple(obj.center_xyz), float(yaw) if _finite(yaw) else None)
+            pose = Observation(turn, (obj.seq, obj.step), tuple(obj.center_xyz),
+                               float(yaw) if _finite(yaw) else None, observed_color(snap, obj), observed_category(obj))
             old = self.objects.get(key)
             if old and (old.last.center != pose.center or old.last.grip_yaw != pose.grip_yaw):
                 changed.add(key)
-            elif old and old.last.frame == pose.frame:
+            elif old and old.last.frame == pose.frame and (old.last.color, old.last.category) == (pose.color, pose.category):
                 pose = old.last  # Rereading a cached observation is not a new measurement.
             self.objects[key] = Trace(old.first if old else pose, pose)
             self.objects.move_to_end(key)
@@ -156,7 +256,13 @@ class SceneMemory:
         hints = []
         for key in sorted(missing)[:4]:
             trace = self.objects.get(key)
-            if not trace or not current or key in current:
+            if not trace or key in current:
+                continue
+            appearance = " ".join(c for c in (trace.last.color, trace.last.category) if c)
+            appearance = f" Previous appearance: {appearance}." if appearance else ""
+            if not current:
+                if appearance:
+                    hints.append(f"Search only: #{key} is missing.{appearance} Confirm identity from new views.")
                 continue
             xy = trace.last.center[:2]
             closest = min(current.values(), key=lambda obj: dist(obj.center[:2], xy))
@@ -170,7 +276,7 @@ class SceneMemory:
                 where = f"{'left' if dx < 0 else 'right'} of #{closest.id}"
             else:
                 where = f"on the {'near' if dy < 0 else 'far'} side of #{closest.id}"
-            hints.append(f"Search only: #{key} was last seen {where}. Confirm identity from new views.")
+            hints.append(f"Search only: #{key} was last seen {where}.{appearance} Confirm identity from new views.")
         return hints
 
     def render(self):
