@@ -84,7 +84,7 @@ def _things(state, masks, known):
 class ScenarioReplay:
     """Render scripted outcomes through the versioned managed decision interface."""
 
-    def __init__(self, episode, folder):
+    def __init__(self, episode, folder, *, profile="guided"):
         self.episode = episode
         self.folder = folder
         self.trace = []
@@ -106,10 +106,11 @@ class ScenarioReplay:
         self.session = SimpleNamespace(host=self.host, manipulation=self.motion, instruction=episode.instruction,
                                        bench="robodojo", private_terminal_feedback=False, over=False,
                                        step=0)
-        self.context = ContextManager(keep_turns=3)
+        self.context = ContextManager(keep_turns=3, profile=profile)
         self.frame(episode.initial)
         self.actions = ManagedActions(self.session, self.dispatch, {}, self.trace.append, context=self.context)
-        self.chat = Conversation(system_prompt("managed"), images_max=3, images_low=2, quality=86)
+        self.chat = Conversation(system_prompt("managed", self.context.profile.prompt_variant),
+                                 images_max=3, images_low=2, quality=86)
         title, _ = task_card(self.snap, with_ladder=False, with_skill=False, managed=True)
         self.chat.user(title, self._pictures(pinned=True))
         self.context.robot.observe(0, self.session)

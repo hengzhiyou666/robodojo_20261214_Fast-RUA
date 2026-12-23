@@ -194,7 +194,7 @@ class TaskProgressManager:
             candidates.append(f"+{len(self.remaining_ids) - len(candidates)} more")
         self._candidates = ", ".join(candidates)
 
-    def render(self) -> str:
+    def render(self, *, advice=True) -> str:
         """Keep numeric observations in the latest user state, never in policy instructions."""
         lines = []
         if self._recent:
@@ -209,7 +209,7 @@ class TaskProgressManager:
                 lines.append("No unique current support at the last release site.")
         if self._candidates:
             lines.append(f"Separate visible candidates {self._candidates}.")
-        if memory := self.memory.render():
+        if memory := self.memory.render(advice=advice):
             lines.append(memory)
         if self.group_reviewed:
             lines.append(f"Placement review performed for {self.memory.member_count} tracked items at one site. "

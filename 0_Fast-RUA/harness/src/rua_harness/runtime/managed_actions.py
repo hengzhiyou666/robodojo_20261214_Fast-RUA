@@ -19,6 +19,7 @@ from .context_manager.object_memory import common_support_goal
 from .context_manager.progress_guard import ProgressGuard, same_outline
 from .context_manager.task_progress import _current_objects, _id
 from .decision_loop import DecisionLoopDetector, ObservationWindow
+from .decision_policy import DecisionProfile
 from .task_constraints import task_constraints
 from .tool_feedback import DISTINCT_TARGETS, correction
 
@@ -72,6 +73,7 @@ def _worker_arguments(name, args, kwargs):
 class ManagedActions:
     def __init__(self, session, dispatch, counts, event, *, context=None):
         self.session = session
+        self.profile = context.profile if context is not None else DecisionProfile.GUIDED
         self.counts = counts
         self.event = event
         self.loop = DecisionLoopDetector()
@@ -344,23 +346,6 @@ class ManagedActions:
             fn = item["function"]
             for key, values in limits.get(fn["name"], {}).items():
                 fn["parameters"]["properties"][key]["enum"] = list(values)
-        carries = self.session.manipulation.carries
-        if carries:
-            priority = {"verify_grasp", "place_object", "align_and_insert", "recover"}
-        elif self.review_due:
-            priority = {"verify_placement"} if self.unfinished_group else {"finish"}
-        elif self._search_required:
-            priority = {"find_objects", "scan_scene", "measure_object"}
-        elif self.transfer_ready:
-            priority = {"pick_and_place"}
-        elif self.loop.measure_paused:
-            priority = {"scan_scene", "pick_and_place", "inspect_object", "pick_object", "recover"}
-        elif self.loop.restricted:
-            priority = {"scan_scene", "inspect_object", "measure_object", "find_objects", "observe_scene"}
-        elif self.session.host._things():
-            priority = {"pick_and_place", "inspect_object", "pick_object"}
-        else:
-            priority = {"find_objects", "scan_scene", "observe_scene"}
         paused = self._paused(limits)
         extra = deepcopy(base)
         for item in extra:
@@ -381,7 +366,7 @@ class ManagedActions:
                     "type": "string", "enum": list(_MOTIONS),
                     "description": "Only for special goto or gripper motions in this cell, e.g. pushing or joints."}
         available = [f for f in actions + extra if f["function"]["name"] not in paused]
-        self.active_tools = sorted(available, key=lambda f: f["function"]["name"] not in priority)
+        self.active_tools = self.profile.present(self, available)
         return self.active_tools
 
     @property
@@ -396,7 +381,7 @@ class ManagedActions:
         return self.memory.active and self.progress.group_reviewed and self.review_due
 
     @property
-    def _search_required(self):
+    def search_required(self):
         return bool(self.missing_ids and not self.session.manipulation.carries
                     and self.memory.enabled and not self.memory.active
                     and len(self.progress.visible_ids) < max(self.guard.constraints.group_size,
@@ -470,7 +455,7 @@ class ManagedActions:
 
     @property
     def review_hint(self):
-        if self._search_required:
+        if self.search_required:
             return ("A required item may be hidden. Use find_objects with its last observed appearance or "
                     "the original category noun. If the view is blocked, use scan_scene. "
                     "Compare new detections with the last seen location before selecting a transfer.")
@@ -499,7 +484,7 @@ class ManagedActions:
 
     @property
     def transfer_ready(self):
-        if (self.guard.constraints.keep_holding or self._search_required
+        if (self.guard.constraints.keep_holding or self.search_required
                 or (self.memory.active and not self.memory.destination)):
             return False
         return (not self.session.manipulation.carries and len(self.progress.visible_ids) >= 2

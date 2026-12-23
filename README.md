@@ -122,6 +122,40 @@ python3 scripts/run_pickup.py --managed-context --headless --model qwen3.5-4b --
 
 要检查正在运行的托管模型服务，可用 `scripts/check_decision_model.py` 传入 `--model-path`、`--port` 和输出文件 `--output`。它发送两张合成图像，记录识色搜索与遮挡恢复的工具选择，不执行机器人动作。
 
+### 单局决策对照
+
+单局入口的 `--managed-context` 支持独立切换决策模型与提示方式。三层各有明确职责。
+
+1. 决策模型读取本轮任务、RGB 观测、状态和工具定义，返回工具及参数。
+2. ContextManager 和 ManagedActions 保存物体身份、持物偏移及任务进度，计算当前可用工具和参数范围。`--decision-profile guided` 是默认设置，提供示例、工具排序和下一步建议。`lean` 精简提示并使用工具声明顺序，保留现场事实、工具校验和错误反馈。
+3. 执行层负责测量、抓取与放置、可达性与碰撞检查、夹持保护和收尾。两种提示方式共用同一套执行逻辑。
+
+本地 BF16 模型与精简提示可以组合。非流式托管推理结束后，若 CUDA 空闲缓存达到 512 MiB，服务会尝试把空闲块归还给其他进程。GraspGenX 仍要求启动前至少有 3072 MiB 空闲显存。
+
+```bash
+python3 scripts/run_pickup.py --headless --managed-context --model qwen3.5-4b --decision-profile lean
+```
+
+已启动的本机多模态服务可通过 `--decision-model` 接入。只连接回环地址的 `/v1/chat/completions`，服务须支持内嵌 JPEG、工具定义和结构化响应。启动器不会为该服务加载本地 BF16 权重、LoRA 或专属分词约束。先检查颜色与遮挡测试结果中的 `protocol_ok` 和 `both_expected`。支持 `reasoning_effort=none` 的服务可额外传入 `--no-thinking`。
+
+已有本地 Q8 权重且安装了 Ollama 时，可在一个终端启动独立服务，然后在另一个终端执行检查和单局测试。
+
+```bash
+OLLAMA_HOST=127.0.0.1:18560 OLLAMA_MODELS="$PWD/1_models/qwen35-ollama" \
+  OLLAMA_NO_CLOUD=1 OLLAMA_NUM_PARALLEL=1 OLLAMA_CONTEXT_LENGTH=32768 ollama serve
+```
+
+```bash
+python3 scripts/check_decision_model.py --decision-model qwen3.5:4b-q8_0 --port 18560 \
+  --no-thinking --output output/q8-check.json
+python3 scripts/run_pickup.py --managed-context --headless --decision-model qwen3.5:4b-q8_0 \
+  --model-port 18560 --no-thinking
+```
+
+单独验证强模型时，还可指定 `--decision-model codex-session --decision-exchange <新目录>` 启动单局文件中转。该模式需要另一个决策会话逐轮读取 `NNN.request.json` 及其中引用的图像，并通过 `python3 scripts/decision_relay.py <目录> --reply <轮号> --call '<含 name 和 arguments 的 JSON>'` 回复。仅向决策端提供当轮请求，避免泄露评测记录。中转本身不启动或调用云端模型。此类测试耗时包含中转等待。
+
+每组日志单独保存到同一对照目录的 `A.log`、`B.log` 等文件。用 `python3 scripts/decision_report.py <对照目录> --groups A B C D --require-all` 核验任务、种子、布局、指令、适配器及原生得分，导出三路同步视频与报告。附加短指令或人工中转仅用于本地诊断。离线测试可用 `sft_qwen35_4b/curriculum/decision_ablation.py` 生成成对、去掉目标答案的验证请求。匹配率衡量与参考调用的一致性，任务成功由仿真评测器判定。
+
 ### 七项任务的单次对照
 
 以下命令每种模型各跑七局，固定种子 0、布局 10。每个任务只运行一次，不能从单个布局估计稳定成功率。冻结两套配置后分别记录结果，遵守 [RoboDojo 评测规则](https://robodojo-benchmark.com/leaderboard/agent-rule#no-task-specific-iteration)，评测反馈不用于选择参赛模型或修改策略。

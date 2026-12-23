@@ -90,6 +90,7 @@ class Settings:
     jpeg_quality: int = 90
     # The managed RGB path is deliberately opt-in. The baseline remains reproducible.
     managed_context: bool = False
+    decision_profile: str = "guided"
     context_window: int = 32768
     context_keep_turns: int = 3
     cell_cpu_s: float = 120.0
@@ -201,13 +202,16 @@ class Episode:
 
     def _setup(self) -> None:
         session, s = self.session, self.s
+        if not s.managed_context and s.decision_profile != "guided":
+            raise ValueError("Decision profiles require managed RGB mode")
         if s.managed_context:
             from .context_manager import ContextManager
             if (session.bench != "robodojo" or s.api != "openai" or s.responses or s.script
                     or s.depth or s.skills or s.ladder or s.history_reasoning):
                 raise ValueError("Managed mode requires RGB RoboDojo chat completions without scripts, "
                                  "task notes, reasoning history or ladders")
-            self.context = ContextManager(s.context_window, s.max_tokens, s.context_keep_turns)
+            self.context = ContextManager(s.context_window, s.max_tokens, s.context_keep_turns,
+                                          profile=s.decision_profile)
         session.open(s, self.rec, self._attach)
         if self.context is not None:
             self.context.robot.observe(0, session)
@@ -215,7 +219,8 @@ class Episode:
         self.open_s = round(self.t_agent - self.t0, 1)
         self.deadline = self.t_agent + session.deadline_budgets * s.budget_s
         self.tools = session.tools()
-        self.conv = Conversation(cards.system_prompt(session.prompt_folder(), variant=session.prompt_variant()),
+        variant = self.context.profile.prompt_variant if self.context else session.prompt_variant()
+        self.conv = Conversation(cards.system_prompt(session.prompt_folder(), variant=variant),
                                  images_max=s.images_max, images_low=s.images_low,
                                  bytes_max=s.images_bytes_max, quality=s.jpeg_quality)
         if s.script:
@@ -306,6 +311,11 @@ class Episode:
                     self.errors.append(str(exc))
                     return
                 self.rec.event({"kind": "context", "turn": self.turns + 1,
+                                "decision_profile": s.decision_profile,
+                                "system_chars": len(messages[0]["content"]),
+                                "tool_choices": {fn["name"]: {key: spec["enum"] for key, spec in
+                                                 fn["parameters"]["properties"].items() if "enum" in spec}
+                                                 for fn in (tool["function"] for tool in self.tools)},
                                 "available_tools": [t["function"]["name"] for t in self.tools],
                                 **self.context.stats})
             self.rec.event({"kind": "turn_start", "turn": self.turns + 1})

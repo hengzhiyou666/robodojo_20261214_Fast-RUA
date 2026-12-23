@@ -33,8 +33,10 @@ def _preflight(root, gg, site, python):
         ["nvidia-smi", "-i", gpu, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
         text=True, timeout=3, stderr=subprocess.STDOUT,
     )
-    if int(available.strip()) < 3072:
-        raise RuntimeError("GraspGenX requires at least 3 GiB of free VRAM before starting")
+    free_mib = int(available.strip())
+    if free_mib < 3072:
+        raise RuntimeError(f"GraspGenX requires 3072 MiB of free VRAM before starting, "
+                           f"{free_mib} MiB available, {3072 - free_mib} MiB short")
 
 
 def _points(points, name):

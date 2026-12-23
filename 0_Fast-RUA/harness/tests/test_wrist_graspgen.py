@@ -89,7 +89,7 @@ class GraspGenTests(unittest.TestCase):
     def test_device_memory_and_model_checks_precede_launch(self):
         with patch("subprocess.run") as worker:
             self.memory.return_value = "2300\n"
-            with self.assertRaisesRegex(RuntimeError, "VRAM"):
+            with self.assertRaisesRegex(RuntimeError, "VRAM.*2300 MiB available, 772 MiB short"):
                 generate(self.target, self.background, root=self.root)
             self.assertIn("2", self.memory.call_args.args[0])
             self.memory.reset_mock()

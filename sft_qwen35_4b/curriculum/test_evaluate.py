@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from evaluate import assert_disjoint, rows_and_hash, score, summarize
+from evaluate import METRICS, assert_disjoint, rows_and_hash, score, score_action, summarize
 from rua_harness.xpl.object_tools import ObjectTools
 
 
@@ -33,6 +33,15 @@ class ScoringTests(unittest.TestCase):
         self.assertTrue(result["essential"])
         self.assertEqual(result["arguments"]["source_id"], 12)
         self.assertFalse(result["exact"])
+
+    def test_native_and_xml_calls_score_identically(self):
+        for dest in [17, 21, 99, "missing"]:
+            args = dict(self.expected, destination_id=dest)
+            call = score_action("pick_and_place", args, self.row)
+            parsed = score(xml("pick_and_place", **args), self.row)
+            for key in (*METRICS, "outcome"):
+                self.assertEqual(call[key], parsed[key])
+        self.assertFalse(score_action("pick_and_place", [], self.row)["protocol"])
 
     def test_bad_argument_and_id_classifications(self):
         for id_value, outcome in (("table", "invalid_arguments"), (12, "invalid_arguments"),

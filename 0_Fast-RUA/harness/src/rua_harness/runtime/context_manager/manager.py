@@ -5,6 +5,7 @@ from collections import Counter
 import re
 
 from ..conversation import Conversation
+from ..decision_policy import DecisionProfile
 from ..tool_feedback import correction
 from .budget import TokenBudget
 from .history import omit_rejected_calls, project
@@ -106,12 +107,13 @@ def _checkpoint(messages, end, forgotten, paused, registered):
 class ContextManager:
     """Fast-RUA chat completions. Keep signed block protocols on their native path."""
 
-    def __init__(self, context_window=32768, reserve_output=8192, keep_turns=3):
+    def __init__(self, context_window=32768, reserve_output=8192, keep_turns=3, *, profile="guided"):
+        self.profile = DecisionProfile(profile)
         self.budget = TokenBudget(context_window, reserve_output)
         if keep_turns < 1:
             raise ValueError("keep_turns must be positive")
         self.keep_turns = keep_turns
-        self.robot = RobotContext()
+        self.robot = RobotContext(advice=self.profile.guided)
         self.progress = TaskProgressManager()
         self.forgotten = 0
         self.dropped: set[int] = set()
@@ -121,9 +123,8 @@ class ContextManager:
     def for_decision(self, conversation: Conversation, actions, base_tools, *, remaining_turns=None):
         """Build the same schema and system message for live and offline decisions."""
         tools = actions.tools(base_tools)
-        messages = self.for_prompt(conversation, tools, recovery=actions.guidance,
-                                   transfer_hint=actions.transfer_hint, review_hint=actions.review_hint,
-                                   next_step=actions.next_step, paused=actions.paused, remaining_turns=remaining_turns)
+        messages = self.for_prompt(conversation, tools, **self.profile.hints(actions),
+                                   paused=actions.paused, remaining_turns=remaining_turns)
         return tools, messages
 
     def for_prompt(self, conversation: Conversation, tools=(), *, recovery="", paused=(),
@@ -134,13 +135,20 @@ class ContextManager:
         self.dropped.update(view.removed)
         first = view.turns[0] if view.turns else len(view.messages)
         total = self.forgotten + len(view.turns)
-        task_state = self.progress.render()
+        task_state = self.progress.render(advice=self.profile.guided)
         remaining = (f"Decision replies left, including this one: {remaining_turns}."
                      if remaining_turns is not None else "")
         state = "\n".join(t for t in (self.robot.render(), task_state, next_step, remaining) if t)
         system = view.messages[0]
-        priorities = review_hint or "\n".join(t for t in (self.robot.tool_prompt, transfer_hint) if t)
-        instructions, guidance = _current_policy(system["content"], priorities, recovery, tools, paused)
+        if self.profile.guided:
+            priorities = review_hint or "\n".join(t for t in (self.robot.tool_prompt, transfer_hint) if t)
+            instructions, guidance = _current_policy(system["content"], priorities, recovery, tools, paused)
+        else:
+            # The live tool schema already lists the available actions. Do not
+            # suggest which one to use or include XML demonstrations.
+            instructions, guidance = system["content"], recovery
+            if guidance:
+                instructions += "\n" + guidance
         view.messages[0] = dict(system, content=instructions)
         limit = self.budget.input_limit
 

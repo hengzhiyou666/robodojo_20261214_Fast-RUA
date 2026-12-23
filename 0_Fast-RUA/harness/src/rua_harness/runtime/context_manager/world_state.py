@@ -138,7 +138,7 @@ def _tool_lines(snapshot, arms, observations) -> str:
     return "## Current tool priorities by arm\n" + "\n".join(rules) if rules else ""
 
 
-def _manipulation_lines(snapshot, arms) -> list[str]:
+def _manipulation_lines(snapshot, arms, *, advice=True) -> list[str]:
     """Project current host-owned transfers, independent of chat history or Python globals."""
     lines = []
     active = set()
@@ -148,6 +148,9 @@ def _manipulation_lines(snapshot, arms) -> list[str]:
             continue
         active.add(arm)
         if item.get("opening"):
+            if not advice:
+                lines.append(f"{arm} release uncertain. The old grasp offset is invalid.")
+                continue
             lines.append(f"{arm} release uncertain. Use observe_scene and verify_grasp. "
                          f"The old grasp offset is invalid. If safe to finish releasing here, use "
                          f"recover('{arm}', action='release_here', confirm=True).")
@@ -169,6 +172,9 @@ def _manipulation_lines(snapshot, arms) -> list[str]:
                 parts.append(f"{label}={_xyz(triple)}")
                 if key == "goal":
                     destination = ""
+        if not advice:
+            lines.append(" ".join(parts))
+            continue
         place = f"place_object('{arm}'{destination})"
         if status == "holding":
             parts.append(f"Use verify_grasp('{arm}'). Preserve a required final grasp. "
@@ -186,7 +192,7 @@ def _manipulation_lines(snapshot, arms) -> list[str]:
                 or type(count) is not int or count < 1):
             continue
         line = f"{arm} {_PUBLIC.get(name, name)} failure x{count} ({reason})."
-        if count >= 2:
+        if count >= 2 and advice:
             line += " Avoid an unchanged retry."
             if arm in active:
                 line += " Use verify_grasp and measure_object on the support."
@@ -201,7 +207,8 @@ def _manipulation_lines(snapshot, arms) -> list[str]:
 class RobotContext:
     """One instance per episode. Never execute a new action or run perception."""
 
-    def __init__(self):
+    def __init__(self, *, advice=True):
+        self.advice = advice
         self._snapshot = ""
         self.tool_prompt = ""
         self._events: deque[tuple[int, str, int]] = deque(maxlen=3)
@@ -255,7 +262,7 @@ class RobotContext:
                     ids = (f" #{source}->#{target}" if all(type(i) is int and 0 < i < 1_000_000
                                                           for i in (source, target)) else "")
                     feedback = f"{arm} {_PUBLIC.get(name, name)}{ids} {status}"
-                    if status == "released_unverified":
+                    if status == "released_unverified" and self.advice:
                         feedback += ". Check with verify_placement using destination_id or observe_scene."
                     self._remember(turn(), feedback)
             return value
@@ -307,7 +314,7 @@ class RobotContext:
                          f"opening={arm.gripper:.3f} holding estimate={arm.holding}")
             if hasattr(arm, "home_dist_m") and hasattr(arm, "home_turn_deg"):
                 lines[-1] += f" from start={arm.home_dist_m:.3f}m/{arm.home_turn_deg:.1f}deg"
-            if _closed_empty(arm) and name not in active:
+            if self.advice and _closed_empty(arm) and name not in active:
                 lines.append(f"{name} empty and closed. Use recover with arm={name} and action=open "
                              "before wrist inspection.")
         if host.snap.pictures_behind:
@@ -336,8 +343,9 @@ class RobotContext:
         if events:
             lines.append("Recent feedback: " + "; ".join(events))
         if snapshot is not None:
-            lines.extend(_manipulation_lines(snapshot, state.arms))
-            self.tool_prompt = _tool_lines(snapshot, state.arms, lines)
+            lines.extend(_manipulation_lines(snapshot, state.arms, advice=self.advice))
+            if self.advice:
+                self.tool_prompt = _tool_lines(snapshot, state.arms, lines)
         self._snapshot = "\n".join(lines)
 
     def render(self) -> str:

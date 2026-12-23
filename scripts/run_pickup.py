@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Run one simulated RoboDojo episode with two local, short-lived inference services."""
+"""Run one RoboDojo simulation with SAM3 and a local or loopback decision provider."""
 import argparse
 import contextlib
 from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess as sp
@@ -38,10 +39,18 @@ SIM = ROOT / "runtime/.venv-isaac"
 HTTP = build_opener(ProxyHandler({}))
 
 
-def add_model_argument(parser):
-    parser.add_argument("--model", choices=MODELS, default=DEFAULT_MODEL,
-                        help="Local BF16 decision model (default: %(default)s)")
+def add_model_argument(parser, *, allow_external=False):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--model", choices=MODELS, default=DEFAULT_MODEL,
+                       help="Local BF16 decision model (default: %(default)s)")
     parser.add_argument("--adapter", type=Path, help="Local PEFT LoRA directory for managed inference")
+    if allow_external:
+        group.add_argument("--decision-model", help="Model served on loopback --model-port (Chat Completions)")
+        parser.add_argument("--no-thinking", action="store_true",
+                            help="Send reasoning_effort=none to a compatible --decision-model service")
+        parser.add_argument("--decision-exchange", type=Path,
+                            help="Start a one-episode local relay for --decision-model in a new directory")
+        parser.add_argument("--decision-profile", choices=("guided", "lean"), default="guided")
 
 
 def model_path(a):
@@ -49,6 +58,8 @@ def model_path(a):
 
 
 def model_tag(a):
+    if getattr(a, "decision_model", None):
+        return "external_" + re.sub(r"[^A-Za-z0-9]+", "_", a.decision_model)[:48]
     tag = getattr(a, "model", DEFAULT_MODEL).replace("-", "_").replace(".", "_")
     return tag + "_lora" if getattr(a, "adapter", None) else tag
 
@@ -91,8 +102,24 @@ def check_weights(model):
 def preflight(a):
     if getattr(a, "local_instruction", False) and not a.managed_context:
         raise RuntimeError("--local-instruction requires --managed-context")
-    model = model_path(a)
-    check_weights(model)
+    external = getattr(a, "decision_model", None)
+    exchange = getattr(a, "decision_exchange", None)
+    if getattr(a, "no_thinking", False) and (not external or exchange):
+        raise RuntimeError("--no-thinking is for a running --decision-model service. Local BF16 already disables thinking.")
+    if (external is not None or getattr(a, "decision_profile", "guided") != "guided") and not a.managed_context:
+        raise RuntimeError("External decisions and lean mode require --managed-context")
+    if external is not None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", external) or "://" in external:
+            raise RuntimeError("Supply a model identifier, not a URL")
+        if getattr(a, "adapter", None):
+            raise RuntimeError("External decisions cannot use a local --adapter")
+    if exchange:
+        if not external or exchange.exists() or not exchange.parent.is_dir():
+            raise RuntimeError("--decision-exchange needs --decision-model and a new directory in an existing parent")
+        a.decision_exchange = exchange.resolve()
+    model = None if external else model_path(a)
+    if model:
+        check_weights(model)
     if getattr(a, "adapter", None):
         if not a.managed_context:
             raise RuntimeError("--adapter requires --managed-context")
@@ -103,15 +130,17 @@ def preflight(a):
         if not (a.adapter / "adapter_model.safetensors").is_file():
             raise RuntimeError(f"Missing adapter weights in {a.adapter}")
     paths = [
-        V / "model-server/bin/python", V / "sam3/bin/python", V / "robodojo-policy/bin/python",
+        V / "sam3/bin/python", V / "robodojo-policy/bin/python",
         V / "sam3-src/sam3/model_builder.py", SIM / "bin/python", ROOT / "runtime/activate.sh",
         XPL / "setup_policy_server.py", BENCH / "third_party/IsaacLab/source/isaaclab/setup.py",
         BENCH / "third_party/curobo/pyproject.toml", TARGET / "model.py",
-        model / "config.json", model / "tokenizer.json", model / "tokenizer_config.json",
-        model / "chat_template.jinja", SAM,
+        SAM,
         BENCH / f"Assets/Eval_Layout/RoboDojo/arx_x5/{a.seed}/{a.task}_{a.layout}.json",
         BENCH / "Assets/Robots/x5/curobo.yml",
     ]
+    if model:
+        paths[:0] = [V / "model-server/bin/python", model / "config.json", model / "tokenizer.json",
+                     model / "tokenizer_config.json", model / "chat_template.jinja"]
     missing = [str(p) for p in paths if not p.is_file()]
     if missing:
         raise RuntimeError("Missing required files:\n" + "\n".join(missing))
@@ -122,6 +151,9 @@ def preflight(a):
     if a.model_port == a.sam3_port:
         raise RuntimeError("Choose different service ports.")
     for port in (a.model_port, a.sam3_port):
+        if port == a.model_port and external and not exchange:
+            with socket.create_connection(("127.0.0.1", port), timeout=3):
+                continue
         with socket.socket() as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind(("127.0.0.1", port))
@@ -130,7 +162,7 @@ def preflight(a):
         raise RuntimeError("Review the Isaac Sim EULA first. See README for the opt-in step.")
     if not (a.check or a.services_only or a.headless or os.getenv("DISPLAY")):
         raise RuntimeError("未检测到桌面显示器。请在图形桌面的终端运行，或加 --headless 使用无窗口模式。")
-    print(f"[检查通过] {a.task}  ·  种子 {a.seed}  ·  布局 {a.layout}  ·  {model.name}", flush=True)
+    print(f"[检查通过] {a.task}  ·  种子 {a.seed}  ·  布局 {a.layout}  ·  {external or model.name}", flush=True)
 
 
 def stop(proc):
@@ -154,8 +186,11 @@ def local_services(a, out, *, model_env=None, sam3_args=()):
         LINK.symlink_to(os.path.relpath(TARGET, LINK.parent), target_is_directory=True)
     section("启动模型服务")
     print("[运行目录]", out, flush=True)
-    model = model_path(a)
-    print(f"[加载] {model.name} 和 SAM3…", flush=True)
+    external = getattr(a, "decision_model", None)
+    exchange = getattr(a, "decision_exchange", None)
+    model = external or model_path(a)
+    label_model = external or model.name
+    print(f"[决策模型] {label_model}  ·  {getattr(a, 'decision_profile', 'guided')}", flush=True)
     adapter = getattr(a, "adapter", None)
     if adapter:
         print(f"[LoRA] {adapter}", flush=True)
@@ -177,12 +212,16 @@ def local_services(a, out, *, model_env=None, sam3_args=()):
     if getattr(a, "managed_context", False):
         server = [str(H / "services/managed_serve.py")]
         env["RUA_HARNESS_MANAGED_CONTEXT"] = "1"
+        env["RUA_HARNESS_DECISION_PROFILE"] = getattr(a, "decision_profile", "guided")
+        if getattr(a, "no_thinking", False):
+            env["RUA_HARNESS_REASONING_EFFORT"] = "none"
         if getattr(a, "local_instruction", False):
             print("[本地诊断] 同时使用当局短指令和详细说明，本局不可作为 Agent 赛道成绩。", flush=True)
             env["RUA_HARNESS_LOCAL_INSTRUCTION"] = "1"
-        env["RUA_HARNESS_LOCAL_TOOL_CONFIG"] = sp.check_output(
-            [str(V / "model-server/bin/python"), "-IB", str(H / "services/function_generation.py"),
-             str(model)], text=True, timeout=30).strip()
+        if not external:
+            env["RUA_HARNESS_LOCAL_TOOL_CONFIG"] = sp.check_output(
+                [str(V / "model-server/bin/python"), "-IB", str(H / "services/function_generation.py"),
+                 str(model)], text=True, timeout=30).strip()
         # Use the batched runner's cache settings to leave room for optional pose scoring.
         if not sam3_args:
             sam3_args = ("--cache-images", "8", "--slack-mb", "64")
@@ -190,12 +229,16 @@ def local_services(a, out, *, model_env=None, sam3_args=()):
             model_env = {"PYTORCH_ALLOC_CONF": "garbage_collection_threshold:0.35,expandable_segments:True"}
     (out / "tmp").mkdir()
     services = [
-        ("model-server", a.model_port, [*server, "serve",
-         str(model), "--host", "127.0.0.1", "--port", str(a.model_port), "--device", "cuda:0",
-         "--dtype", "bfloat16", "--attn-implementation", "sdpa", "--reasoning", "off"]),
         ("sam3", a.sam3_port, [str(H / "services/sam3_server.py"), "--port", str(a.sam3_port),
          "--checkpoint", str(SAM), *sam3_args]),
     ]
+    if exchange:
+        services.insert(0, ("decision-relay", a.model_port, [str(ROOT / "scripts/decision_relay.py"),
+                                                            str(exchange), "--port", str(a.model_port)]))
+    elif not external:
+        services.insert(0, ("model-server", a.model_port, [*server, "serve",
+            str(model), "--host", "127.0.0.1", "--port", str(a.model_port), "--device", "cuda:0",
+            "--dtype", "bfloat16", "--attn-implementation", "sdpa", "--reasoning", "off"]))
     with contextlib.ExitStack() as stack:
         running = []
         for label, port, args in services:
@@ -207,7 +250,8 @@ def local_services(a, out, *, model_env=None, sam3_args=()):
             if label == "model-server" and adapter:
                 service_env["RUA_HARNESS_MODEL_ADAPTER"] = str(adapter)
                 service_env["RUA_HARNESS_MODEL_ADAPTER_DEPS"] = str(ROOT / "sft_qwen35_4b/.smoke-deps")
-            proc = sp.Popen([str(V / label / "bin/python"), "-IB", *args], cwd=FAST,
+            interpreter = sys.executable if label == "decision-relay" else str(V / label / "bin/python")
+            proc = sp.Popen([interpreter, "-IB", *args], cwd=FAST,
                             env=service_env, start_new_session=True,
                             stdout=log, stderr=sp.STDOUT, stdin=sp.DEVNULL)
             stack.callback(stop, proc)
@@ -220,7 +264,7 @@ def local_services(a, out, *, model_env=None, sam3_args=()):
                 try:
                     with HTTP.open(f"http://127.0.0.1:{port}/health", timeout=3) as resp:
                         if resp.status == 200:
-                            service = model.name if label == "model-server" else "SAM3"
+                            service = "SAM3" if label == "sam3" else label_model
                             print(f"[就绪] {service}  ·  127.0.0.1:{port}", flush=True)
                             break
                 except (URLError, OSError):
@@ -263,6 +307,8 @@ def main(a):
     if len(files) != 1:
         raise RuntimeError(f"Expected one recorded episode, found {len(files)}. See {H/'logs'/(name+'.log')}")
     result = json.loads(files[0].read_text())
+    if result.get("end") in {"error", "gateway_error"}:
+        raise RuntimeError(f"Episode ended with {result['end']}. See {files[0]}")
     section("任务成功" if result.get("success") is True else "任务未成功")
     keys = ("task", "seed", "layout", "success", "step", "turns", "seconds", "errors")
     print(json.dumps({k:result.get(k) for k in keys}, indent=2))
@@ -275,7 +321,7 @@ def main(a):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
-    add_model_argument(ap)
+    add_model_argument(ap, allow_external=True)
     ap.add_argument("--check", action="store_true", help="Check local paths and ports, then exit")
     ap.add_argument("--services-only", action="store_true", help="Load both models, probe health and exit")
     ap.add_argument("--record-trajectory", action="store_true",

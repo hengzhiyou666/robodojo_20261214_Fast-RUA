@@ -15,7 +15,7 @@ export RUA_HARNESS_MODEL="$MODEL_PATH"
 export RUA_HARNESS_API_BASE="http://127.0.0.1:${MODEL_PORT:-18080}/v1"
 export RUA_HARNESS_SAM3_URL="http://127.0.0.1:${SAM3_PORT:-18300}"
 export RUA_HARNESS_API=openai RUA_HARNESS_API_KEY_FILE='' OPENAI_API_KEY=local-eval
-export RUA_HARNESS_STREAM=false RUA_HARNESS_RESPONSES=false RUA_HARNESS_REASONING_EFFORT=''
+export RUA_HARNESS_STREAM=false RUA_HARNESS_RESPONSES=false RUA_HARNESS_REASONING_EFFORT="${RUA_HARNESS_REASONING_EFFORT:-}"
 export RUA_HARNESS_SCRIPT='' EVAL_ENV_TYPE=sim PYTHONNOUSERSITE=1 PRIVACY_CONSENT=N
 # Machine-local offline assets for the managed wrist pipeline. An explicit
 # environment value takes priority, including an empty string to disable it.

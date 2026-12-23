@@ -328,7 +328,7 @@ class ObjectMemory:
         if self.active and len(self.sources) == 1 and len(self._tracks.keys() - self._members) == 1:
             self.select(self.sources[0])
 
-    def render(self):
+    def render(self, *, advice=True):
         if not self.enabled:
             return ""
         if not self._anchor:
@@ -345,7 +345,9 @@ class ObjectMemory:
             lines.append(f"Pre-move RGB colors of base then releases: {history}. Check the current views.")
         if self.fragments:
             lines.append(f"Additional outlines {list(self.fragments)} overlap the same group. Check the views.")
-        if self.carrying:
+        if not advice:
+            lines.append(f"Separate tracked candidates {list(self.sources)}. Pending transfer: {bool(self.pending)}.")
+        elif self.carrying:
             lines.append("Preserve the active grasp and its measured placement goal.")
         elif self.sources and self.destination:
             lines.append(f"Continue this group. Use source_id from {list(self.sources)}, "

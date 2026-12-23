@@ -108,7 +108,6 @@ def equivalent(name, actual, expected, row):
 
 
 def score(raw, row, *, transport_error=None):
-    expected_name, expected_args = reference(row)
     result = {"raw": raw, **dict.fromkeys(METRICS, False)}
     try:
         if transport_error:
@@ -116,6 +115,15 @@ def score(raw, row, *, transport_error=None):
         name, args = parse_call(raw)
     except ValueError as exc:
         return dict(result, error=str(exc), outcome="invalid_protocol")
+    return score_action(name, args, row, raw=raw)
+
+
+def score_action(name, args, row, *, raw=None):
+    """Use the same scoring after extracting a native JSON call or parsing model XML."""
+    expected_name, expected_args = reference(row)
+    result = {"raw": raw, **dict.fromkeys(METRICS, False)}
+    if not isinstance(name, str) or not name or not isinstance(args, dict):
+        return dict(result, error="Expected a named call and argument object", outcome="invalid_protocol")
     result.update(protocol=True, tool_match=name == expected_name, name=name, arguments=args)
     try:
         args = normalize(name, args, row)

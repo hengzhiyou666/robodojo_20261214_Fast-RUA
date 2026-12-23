@@ -40,9 +40,19 @@ def show_event(event):
               f"本轮保留 {len(event['image_ids'])} 张图片，已归档 {event['archived']} 轮", flush=True)
     elif kind == "support_measurement":
         print(f"    放置目标中心和顶部 {event['support']} 米，估计误差 {event['err_mm']:.1f} mm", flush=True)
-    elif kind in ("rim_contact", "pinch_contact"):
+    elif kind == "pinch_contact":
+        print(f"    外夹指垫有效重叠 {1000 * event['pad_overlap_m']:.1f} mm，"
+              f"指间距 {1000 * event['width_m']:.1f} mm", flush=True)
+    elif kind == "rim_contact":
         print(f"    估计夹持中心低于边沿 {1000 * event['estimated_depth_m']:.1f} mm，"
               f"指间距 {1000 * event['width_m']:.1f} mm", flush=True)
+    elif kind == "pinch_graspgenx":
+        print(f"    GraspGenX · {display(event['status'])} · 生成 {event.get('generated', 0)} 个姿态，"
+              f"保留 {event.get('proposals', 0)} 个候选", flush=True)
+        if event.get("error"):
+            print("    改用几何规划", display(event["error"]), flush=True)
+    elif kind == "pinch_candidates":
+        print("    外夹最终选择", display(event.get("selected") or "无可执行姿态"), flush=True)
     elif kind == "rim_graspgenx":
         print(f"    GraspGenX · {display(event['status'])} · 背景 {event.get('background_points', 0)} 点 · "
               f"桌面检查额外排除 {event.get('table_only_rejected', 0)} 个 · "
@@ -54,14 +64,14 @@ def show_event(event):
               f"夹爪离桌 {1000 * event['table_clearance_m']:.1f} mm", flush=True)
     elif kind == "turn_start":
         section(f"第 {event['turn']} 轮")
-        print("[Qwen] 正在选择操作…", flush=True)
+        print("[决策模型] 正在选择操作…", flush=True)
     elif kind == "reply":
         text = event["text"]
         if event["calls"]:
             # Transformers also returns a copy of the tool calls in the text.
             # Show the actual Python passed to the worker once, on cell_start.
             text = re.sub(r"<tool_call>.*?</tool_call>", "", text, flags=re.S)
-        print(f"[Qwen 回复]  耗时 {event['seconds']:.2f} 秒", flush=True)
+        print(f"[模型回复]  耗时 {event['seconds']:.2f} 秒", flush=True)
         if text.strip():
             print(indent(display(text.strip()), "    "), flush=True)
         elif not event["calls"]:
@@ -98,7 +108,7 @@ def show_event(event):
         if event["stopped"]:
             print("[仿真] 本次任务已结束，正在保存结果…", flush=True)
     elif kind == "finish":
-        print("[Qwen 请求结束]", display(event["summary"]), flush=True)
+        print("[模型请求结束]", display(event["summary"]), flush=True)
     elif kind == "error":
         print("[运行异常]", display(event["traceback"].strip().splitlines()[-1]), flush=True)
 
