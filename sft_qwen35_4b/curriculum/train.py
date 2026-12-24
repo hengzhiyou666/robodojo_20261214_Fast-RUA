@@ -193,7 +193,7 @@ def sync_update(params, step_loss, step_tokens):
 
 def check_resume_config(saved, requested):
     # Older checkpoints store the original execution settings in this same file.
-    mutable = {"micro_batch", "gradient_checkpointing"}
+    mutable = {"micro_batch", "gradient_checkpointing", "uncheckpointed_layers", "allocator_limit_gib"}
     changed = sorted(key for key in (saved.keys() | requested.keys()) - mutable
                      if key not in saved or key not in requested or saved[key] != requested[key])
     require(not changed, f"Saved training configuration differs: {', '.join(changed)}")
@@ -220,6 +220,13 @@ def peak_memory(world_size):
     return [round(value / 2**30, 2) for value in peaks.tolist()]
 
 
+def configure_gradient_checkpointing(model, uncheckpointed_layers):
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    if uncheckpointed_layers:
+        for layer in model.model.language_model.layers[-uncheckpointed_layers:]:
+            layer.gradient_checkpointing = False
+
+
 def fit(args, processor, train, val, provenance):
     world_size = int(os.environ.get("WORLD_SIZE", "1"))
     rank = int(os.environ.get("LOCAL_RANK", "0"))
@@ -228,6 +235,11 @@ def fit(args, processor, train, val, provenance):
             "Use one torchrun worker per visible GPU on one host (1–4 GPUs)")
     torch.cuda.set_device(rank)
     require(torch.cuda.is_bf16_supported(), "Select BF16-capable GPUs")
+    if args.allocator_limit_gib is not None:
+        capacity = torch.cuda.get_device_properties(rank).total_memory
+        fraction = args.allocator_limit_gib * 2**30 / capacity
+        require(fraction <= 1, f"GPU {rank}: allocator limit exceeds device capacity ({capacity / 2**30:.2f} GiB)")
+        torch.cuda.memory.set_per_process_memory_fraction(fraction, rank)
     if world_size > 1:
         dist.init_process_group("nccl", device_id=torch.device("cuda", rank))
     try:
@@ -259,7 +271,9 @@ def train_worker(args, processor, train, val, provenance, rank, world_size):
     manifest = out / "training_config.json"
     config = dict(provenance, learning_rate=args.learning_rate, epochs=args.epochs, seed=args.seed,
                   micro_batch=args.micro_batch, update_rows=args.update_rows, rank=args.rank,
-                  gradient_checkpointing=not args.no_gradient_checkpointing, enable_thinking=False)
+                  gradient_checkpointing=not args.no_gradient_checkpointing,
+                  uncheckpointed_layers=args.uncheckpointed_layers, allocator_limit_gib=args.allocator_limit_gib,
+                  enable_thinking=False)
     if args.resume:
         require(manifest.exists() and not done.exists(), "Resume needs an incomplete training directory")
         check_resume_config(json.loads(manifest.read_text()), config)
@@ -277,7 +291,7 @@ def train_worker(args, processor, train, val, provenance, rank, world_size):
     base = AutoModelForImageTextToText.from_pretrained(args.model, local_files_only=True, dtype=torch.bfloat16,
                                                       attn_implementation="sdpa").to(torch.device("cuda", rank))
     if not args.no_gradient_checkpointing:
-        base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        configure_gradient_checkpointing(base, args.uncheckpointed_layers)
     if resume:
         model = peft.PeftModel.from_pretrained(base, resume / "adapter", is_trainable=True, local_files_only=True)
     else:
@@ -318,7 +332,9 @@ def train_worker(args, processor, train, val, provenance, rank, world_size):
         print(f"INITIAL_VAL {initial['mean']:.6f}  resumed_at={updates}  "
               f"gpus={world_size} trainable={sum(value.numel() for value in params.values())} "
               f"micro_batch={args.micro_batch} update_rows={args.update_rows} "
-              f"gradient_checkpointing={config['gradient_checkpointing']}", flush=True)
+              f"gradient_checkpointing={config['gradient_checkpointing']} "
+              f"uncheckpointed_layers={args.uncheckpointed_layers} "
+              f"allocator_limit_gib={args.allocator_limit_gib}", flush=True)
     per_epoch = math.ceil(len(train) / args.update_rows)
     total = per_epoch * args.epochs
     if args.stop_after_updates is not None:
@@ -359,6 +375,7 @@ def train_worker(args, processor, train, val, provenance, rank, world_size):
                 info = dict(step=updates, epoch=epoch + 1, examples=len(group), tokens=step_tokens,
                             world_size=world_size, micro_batch=args.micro_batch,
                             gradient_checkpointing=config["gradient_checkpointing"],
+                            uncheckpointed_layers=args.uncheckpointed_layers,
                             examples_per_second=round(examples / elapsed, 3),
                             tokens_per_second=round(tokens / elapsed, 1),
                             mean_loss=mean_loss, grad_norm=grad, elapsed=round(elapsed, 2),
@@ -435,7 +452,12 @@ def main():
     parser.add_argument("--checkpoint-every", type=int, default=25)
     parser.add_argument("--log-every", type=int, default=10)
     parser.add_argument("--threads", type=int, default=3)
-    parser.add_argument("--no-gradient-checkpointing", action="store_true", help="Use more GPU memory for faster training")
+    checkpointing = parser.add_mutually_exclusive_group()
+    checkpointing.add_argument("--no-gradient-checkpointing", action="store_true")
+    checkpointing.add_argument("--uncheckpointed-layers", type=int, default=0,
+                               help="Keep activations for this many final language layers to reduce recomputation")
+    parser.add_argument("--allocator-limit-gib", type=float,
+                        help="Cap the PyTorch caching allocator per GPU in GiB, excluding CUDA/NCCL overhead")
     parser.add_argument("--stop-after-updates", type=int, help="Save a checkpoint and stop at this update")
     args = parser.parse_args()
     if (min(args.epochs, args.rank, args.micro_batch, args.update_rows, args.checkpoint_every, args.log_every,
@@ -443,12 +465,17 @@ def main():
             or args.resume and not args.train or args.train and args.output is None
             or args.stop_after_updates is not None and args.stop_after_updates < 1):
         parser.error("Invalid configuration. Training requires --output.")
+    if args.allocator_limit_gib is not None and (
+            not math.isfinite(args.allocator_limit_gib) or args.allocator_limit_gib <= 0):
+        parser.error("--allocator-limit-gib must be finite and positive")
     torch.set_num_threads(args.threads)
     args.model = args.model.resolve()
     model_config = AutoConfig.from_pretrained(args.model, local_files_only=True)
     require(model_config.model_type == "qwen3_5" and model_config.text_config.hidden_size == 2560
             and not getattr(model_config, "quantization_config", None),
             "Expected the local unquantized Qwen3.5-4B")
+    if not 0 <= args.uncheckpointed_layers <= model_config.text_config.num_hidden_layers:
+        parser.error("--uncheckpointed-layers must be between zero and the model's language layer count")
     root = (args.image_root or args.train_jsonl.parent).resolve()
     train, val = open_splits(args.train_jsonl.resolve(), args.val_jsonl.resolve())
     require(args.expect_count is None or len(train) == args.expect_count, f"Unexpected train count {len(train)}")

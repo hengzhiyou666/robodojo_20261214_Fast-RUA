@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from transformers import AutoProcessor
 
-from curriculum.train import batch_loss, check_resume_config, open_splits, restore_history
+from curriculum.train import batch_loss, check_resume_config, configure_gradient_checkpointing, open_splits, restore_history
 from smoke.run import read_samples, loss
 from test_adapter import fake_base
 
@@ -27,9 +27,11 @@ class ResumeTest(unittest.TestCase):
     def test_legacy_settings(self):
         saved = dict(micro_batch=1, gradient_checkpointing=True, update_rows=4,
                      learning_rate=5e-5, jsonl_sha256={"train": "abc"}, rank=8)
-        requested = dict(saved, micro_batch=2, gradient_checkpointing=False)
+        requested = dict(saved, micro_batch=2, gradient_checkpointing=True,
+                         uncheckpointed_layers=8, allocator_limit_gib=65)
         check_resume_config(saved, requested)
         check_resume_config(requested, saved)
+        check_resume_config(saved, dict(requested, gradient_checkpointing=False, uncheckpointed_layers=0))
         for key in ("update_rows", "learning_rate", "jsonl_sha256", "rank"):
             with self.assertRaisesRegex(RuntimeError, key):
                 check_resume_config(saved, dict(requested, **{key: None}))
@@ -44,6 +46,27 @@ class ResumeTest(unittest.TestCase):
             self.assertEqual(log.read_text(), original)
             restore_history(log, 1)
             self.assertEqual(log.read_text(), '{"step": 1}\n')
+
+
+class GradientCheckpointingTest(unittest.TestCase):
+    def test_partial_checkpointing_preserves_gradients(self):
+        torch.set_num_threads(2)
+        model = fake_base().train()
+        layers = model.model.language_model.layers
+        params = [layer.mlp.down_proj.weight for layer in layers]
+        inputs = torch.tensor([[2, 3, 4, 5]])
+
+        configure_gradient_checkpointing(model, 0)
+        self.assertEqual([layer.gradient_checkpointing for layer in layers], [True, True])
+        expected = model(input_ids=inputs, use_cache=False, logits_to_keep=1).logits.mean()
+        expected_grads = torch.autograd.grad(expected, params)
+
+        configure_gradient_checkpointing(model, 1)
+        self.assertEqual([layer.gradient_checkpointing for layer in layers], [True, False])
+        actual = model(input_ids=inputs, use_cache=False, logits_to_keep=1).logits.mean()
+        torch.testing.assert_close(actual, expected)
+        for actual_grad, expected_grad in zip(torch.autograd.grad(actual, params), expected_grads):
+            torch.testing.assert_close(actual_grad, expected_grad)
 
 
 class DecisionIndexTest(unittest.TestCase):
