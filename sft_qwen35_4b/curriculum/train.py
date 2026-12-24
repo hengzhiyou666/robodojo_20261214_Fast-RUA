@@ -19,6 +19,7 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 import torch
+import torch.distributed as dist
 import torch.nn.functional as F
 from transformers import AutoConfig, AutoModelForImageTextToText, AutoProcessor
 
@@ -171,12 +172,45 @@ def fingerprint_model(directory):
             for name in names if (directory / name).exists()}
 
 
+def local_rows(group, step, rank, world_size):
+    # Rotate the extra examples when the global batch does not divide evenly.
+    return group[(rank - step) % world_size::world_size]
+
+
+def sync_update(params, step_loss, step_tokens):
+    # Local losses already use the global denominator. Sum once per update,
+    # including zero contributions from idle ranks in a short final batch.
+    gradients = [p.grad if p.grad is not None else torch.zeros_like(p) for p in params]
+    flat = torch.cat([g.reshape(-1) for g in gradients])
+    dist.all_reduce(flat)
+    for p, chunk in zip(params, flat.split([p.numel() for p in params])):
+        p.grad = chunk.view_as(p)
+    stats = torch.tensor([float(step_loss), step_tokens], dtype=torch.float64, device=flat.device)
+    dist.all_reduce(stats)
+    return stats[0].item(), int(stats[1].item())
+
+
 def fit(args, processor, train, val, provenance):
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    rank = int(os.environ.get("LOCAL_RANK", "0"))
+    require(1 <= world_size <= 4 and world_size == torch.cuda.device_count()
+            and int(os.environ.get("RANK", "0")) == rank,
+            "Use one torchrun worker per visible GPU on one host (1–4 GPUs)")
+    torch.cuda.set_device(rank)
+    require(torch.cuda.is_bf16_supported(), "Select BF16-capable GPUs")
+    if world_size > 1:
+        dist.init_process_group("nccl", device_id=torch.device("cuda", rank))
+    try:
+        train_worker(args, processor, train, val, provenance, rank, world_size)
+    finally:
+        if world_size > 1:
+            dist.destroy_process_group()
+
+
+def train_worker(args, processor, train, val, provenance, rank, world_size):
     import peft
     import transformers
 
-    require(torch.cuda.device_count() == 1 and torch.cuda.is_bf16_supported(),
-            "Select exactly one BF16-capable GPU with CUDA_VISIBLE_DEVICES")
     torch.manual_seed(args.seed)
     torch.set_float32_matmul_precision("high")
     torch.cuda.reset_peak_memory_stats()
@@ -195,11 +229,14 @@ def fit(args, processor, train, val, provenance):
         resume = checkpoints[-1]
     else:
         require(not manifest.exists() and not (out / "adapter").exists(), "Use a new output directory")
-        write_json(manifest, config)
+        if world_size > 1:
+            dist.barrier()
+        if rank == 0:
+            write_json(manifest, config)
         resume = None
 
     base = AutoModelForImageTextToText.from_pretrained(args.model, local_files_only=True, dtype=torch.bfloat16,
-                                                      attn_implementation="sdpa").to("cuda:0")
+                                                      attn_implementation="sdpa").to(torch.device("cuda", rank))
     if not args.no_gradient_checkpointing:
         base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     if resume:
@@ -215,6 +252,10 @@ def fit(args, processor, train, val, provenance):
     params = {key: value for key, value in model.named_parameters() if value.requires_grad}
     require(params and all("lora_" in key and "language_model." in key for key in params),
             "Unexpected trainable parameters")
+    if world_size > 1:
+        with torch.no_grad():
+            for param in params.values():
+                dist.broadcast(param, src=0)
     optimizer = torch.optim.AdamW(list(params.values()), lr=args.learning_rate, weight_decay=0., fused=True)
     log = out / "updates.jsonl"
     if resume:
@@ -224,17 +265,22 @@ def fit(args, processor, train, val, provenance):
         torch.cuda.set_rng_state(state["cuda_rng"])
         updates = state["updates"]
         initial, before = state["initial_val"], state["adapter_before"]
-        # Roll metrics back to the completed checkpoint if an update was logged after it.
-        lines = [line for line in log.read_text().splitlines()
-                 if json.loads(line)["step"] <= updates]
-        log.write_text("".join(f"{line}\n" for line in lines))
+        if rank == 0:
+            # Roll metrics back to the completed checkpoint if an update was logged after it.
+            lines = [line for line in log.read_text().splitlines()
+                     if json.loads(line)["step"] <= updates]
+            log.write_text("".join(f"{line}\n" for line in lines))
     else:
         updates = 0
-        before = adapter_digest(model)
-        initial = evaluate(model, val)
-        log.touch(exist_ok=False)
-    print(f"INITIAL_VAL {initial['mean']:.6f}  resumed_at={updates}  "
-          f"trainable={sum(value.numel() for value in params.values())}", flush=True)
+        if rank == 0:
+            before = adapter_digest(model)
+            initial = evaluate(model, val)
+            log.touch(exist_ok=False)
+    if world_size > 1:
+        dist.barrier()
+    if rank == 0:
+        print(f"INITIAL_VAL {initial['mean']:.6f}  resumed_at={updates}  "
+              f"gpus={world_size} trainable={sum(value.numel() for value in params.values())}", flush=True)
     per_epoch = math.ceil(len(train) / args.update_rows)
     total = per_epoch * args.epochs
     if args.stop_after_updates is not None:
@@ -242,7 +288,7 @@ def fit(args, processor, train, val, provenance):
     started = time.monotonic()
     examples, tokens, first_update = 0, 0, updates
     model.train()
-    with log.open("a", buffering=1) as history:
+    with (log.open("a", buffering=1) if rank == 0 else contextlib.nullcontext()) as history:
         for epoch in range(args.epochs):
             order = list(range(len(train)))
             random.Random(args.seed + epoch).shuffle(order)
@@ -252,12 +298,15 @@ def fit(args, processor, train, val, provenance):
                 group = order[start:start + args.update_rows]
                 optimizer.zero_grad(set_to_none=True)
                 step_loss, step_tokens = 0, 0
-                for offset in range(0, len(group), args.micro_batch):
-                    parts = [train[i] for i in group[offset:offset + args.micro_batch]]
+                rows = local_rows(group, updates, rank, world_size)
+                for offset in range(0, len(rows), args.micro_batch):
+                    parts = [train[i] for i in rows[offset:offset + args.micro_batch]]
                     objective = batch_loss(model, parts, processor.tokenizer.pad_token_id) * (len(parts) / len(group))
                     objective.backward()
                     step_loss += objective.detach()
                     step_tokens += sum(int(sample[0]["input_ids"].numel()) for sample in parts)
+                if world_size > 1:
+                    step_loss, step_tokens = sync_update(list(params.values()), step_loss, step_tokens)
                 mean_loss = float(step_loss)
                 require(math.isfinite(mean_loss), f"Nonfinite training loss at step {updates + 1}")
                 grad = float(torch.nn.utils.clip_grad_norm_(list(params.values()), 1., error_if_nonfinite=True))
@@ -269,16 +318,22 @@ def fit(args, processor, train, val, provenance):
                 info = dict(step=updates, epoch=epoch + 1, examples=len(group), tokens=step_tokens,
                             mean_loss=mean_loss, grad_norm=grad, elapsed=round(elapsed, 2),
                             eta_seconds=round(elapsed * (total - updates) / (updates - first_update), 2))
-                history.write(json.dumps(info, allow_nan=False) + "\n")
-                if updates - first_update <= 2 or updates % args.log_every == 0 or updates == total:
-                    print(f"STEP {updates}/{total} {json.dumps(info)}", flush=True)
+                if rank == 0:
+                    history.write(json.dumps(info, allow_nan=False) + "\n")
+                    if updates - first_update <= 2 or updates % args.log_every == 0 or updates == total:
+                        print(f"STEP {updates}/{total} {json.dumps(info)}", flush=True)
                 stop = args.stop_after_updates is not None and updates >= args.stop_after_updates
                 if updates % args.checkpoint_every == 0 or updates == total or stop:
-                    checkpoint(model, optimizer, out, updates, initial, before)
+                    if rank == 0:
+                        checkpoint(model, optimizer, out, updates, initial, before)
+                    if world_size > 1:
+                        dist.barrier()
                 if stop and updates < total:
                     print(f"PAUSED {out}", flush=True)
                     return
 
+    if rank != 0:
+        return
     after = adapter_digest(model)
     require(after != before, "Adapter weights did not change")
     # Read back the precise bytes being delivered before evaluating the final adapter.
@@ -298,7 +353,7 @@ def fit(args, processor, train, val, provenance):
         if pending is not None and pending.exists():
             shutil.rmtree(pending)
     from transformers.models.qwen3_5.modeling_qwen3_5 import chunk_gated_delta_rule
-    metrics = dict(config, steps=updates, train_size=len(train), validation_size=len(val),
+    metrics = dict(config, world_size=world_size, steps=updates, train_size=len(train), validation_size=len(val),
                    initial_val_loss=initial["per_row"], trained_val_loss=final["per_row"],
                    initial_val_mean=initial["mean"], trained_val_mean=final["mean"],
                    adapter_sha256=after, trainable=sum(value.numel() for value in params.values()),
@@ -348,7 +403,8 @@ def main():
     train, val = open_splits(args.train_jsonl.resolve(), args.val_jsonl.resolve())
     require(args.expect_count is None or len(train) == args.expect_count, f"Unexpected train count {len(train)}")
     processor = AutoProcessor.from_pretrained(args.model, local_files_only=True)
-    print(f"DATA {len(train)} train / {len(val)} val  tools={dict(train.tools)}", flush=True)
+    if int(os.environ.get("RANK", "0")) == 0:
+        print(f"DATA {len(train)} train / {len(val)} val  tools={dict(train.tools)}", flush=True)
     provenance = dict(model=args.model.name, model_config_sha256=fingerprint_model(args.model),
                       jsonl_sha256=dict(train=train.digest, val=val.digest))
     train_encoded, val_encoded = EncodedDecisions(processor, train, root), EncodedDecisions(processor, val, root)
