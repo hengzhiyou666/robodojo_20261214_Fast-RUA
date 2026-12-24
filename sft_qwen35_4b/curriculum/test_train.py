@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from transformers import AutoProcessor
 
-from curriculum.train import batch_loss, open_splits
+from curriculum.train import batch_loss, check_resume_config, open_splits, restore_history
 from smoke.run import read_samples, loss
 from test_adapter import fake_base
 
@@ -21,6 +21,29 @@ from test_adapter import fake_base
 def fake_row(key, episode, image):
     return dict(id=key, images=[f"images/{image}.jpg"], meta=dict(source="synthetic_tabletop", episode=episode),
                 messages=[dict(role="assistant", tool_calls=[dict(function=dict(name="finish"))])])
+
+
+class ResumeTest(unittest.TestCase):
+    def test_legacy_settings(self):
+        saved = dict(micro_batch=1, gradient_checkpointing=True, update_rows=4,
+                     learning_rate=5e-5, jsonl_sha256={"train": "abc"}, rank=8)
+        requested = dict(saved, micro_batch=2, gradient_checkpointing=False)
+        check_resume_config(saved, requested)
+        check_resume_config(requested, saved)
+        for key in ("update_rows", "learning_rate", "jsonl_sha256", "rank"):
+            with self.assertRaisesRegex(RuntimeError, key):
+                check_resume_config(saved, dict(requested, **{key: None}))
+
+    def test_discard_partial_log_only_after_checkpoint(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "updates.jsonl"
+            original = '{"step": 1}\n{"step": 2}\n{"ste'
+            log.write_text(original)
+            with self.assertRaises(ValueError):
+                restore_history(log, 3)
+            self.assertEqual(log.read_text(), original)
+            restore_history(log, 1)
+            self.assertEqual(log.read_text(), '{"step": 1}\n')
 
 
 class DecisionIndexTest(unittest.TestCase):

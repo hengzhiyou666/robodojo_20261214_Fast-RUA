@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import contextlib
+import fcntl
 from hashlib import sha256
 import io
 import json
@@ -190,6 +191,35 @@ def sync_update(params, step_loss, step_tokens):
     return stats[0].item(), int(stats[1].item())
 
 
+def check_resume_config(saved, requested):
+    # Older checkpoints store the original execution settings in this same file.
+    mutable = {"micro_batch", "gradient_checkpointing"}
+    changed = sorted(key for key in (saved.keys() | requested.keys()) - mutable
+                     if key not in saved or key not in requested or saved[key] != requested[key])
+    require(not changed, f"Saved training configuration differs: {', '.join(changed)}")
+
+
+def restore_history(log, updates):
+    # An interrupted write after the checkpoint can leave a partial JSON line.
+    with tempfile.TemporaryDirectory(dir=log.parent) as folder:
+        pending = Path(folder) / log.name
+        with log.open() as source, pending.open("w") as target:
+            for step in range(1, updates + 1):
+                line = source.readline()
+                require(line and json.loads(line)["step"] == step, f"Missing update {step} in {log}")
+                target.write(line.rstrip("\n") + "\n")
+        pending.replace(log)
+
+
+def peak_memory(world_size):
+    peak = torch.cuda.max_memory_allocated()
+    if world_size == 1:
+        return [round(peak / 2**30, 2)]
+    peaks = torch.empty(world_size, dtype=torch.long, device="cuda")
+    dist.all_gather_into_tensor(peaks, peaks.new_tensor([peak]))
+    return [round(value / 2**30, 2) for value in peaks.tolist()]
+
+
 def fit(args, processor, train, val, provenance):
     world_size = int(os.environ.get("WORLD_SIZE", "1"))
     rank = int(os.environ.get("LOCAL_RANK", "0"))
@@ -201,7 +231,17 @@ def fit(args, processor, train, val, provenance):
     if world_size > 1:
         dist.init_process_group("nccl", device_id=torch.device("cuda", rank))
     try:
-        train_worker(args, processor, train, val, provenance, rank, world_size)
+        args.output.mkdir(parents=True, exist_ok=True)
+        with contextlib.ExitStack() as stack:
+            if rank == 0:
+                lock = stack.enter_context((args.output / ".train.lock").open("a"))
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise RuntimeError(f"Training already active in {args.output}") from error
+            if world_size > 1:
+                dist.barrier()
+            train_worker(args, processor, train, val, provenance, rank, world_size)
     finally:
         if world_size > 1:
             dist.destroy_process_group()
@@ -215,7 +255,6 @@ def train_worker(args, processor, train, val, provenance, rank, world_size):
     torch.set_float32_matmul_precision("high")
     torch.cuda.reset_peak_memory_stats()
     out = args.output.resolve()
-    out.mkdir(parents=True, exist_ok=True)
     done = out / "metrics.json"
     manifest = out / "training_config.json"
     config = dict(provenance, learning_rate=args.learning_rate, epochs=args.epochs, seed=args.seed,
@@ -223,7 +262,7 @@ def train_worker(args, processor, train, val, provenance, rank, world_size):
                   gradient_checkpointing=not args.no_gradient_checkpointing, enable_thinking=False)
     if args.resume:
         require(manifest.exists() and not done.exists(), "Resume needs an incomplete training directory")
-        require(json.loads(manifest.read_text()) == config, "Saved training configuration differs")
+        check_resume_config(json.loads(manifest.read_text()), config)
         checkpoints = sorted(out.glob("checkpoints/step-*"))
         require(checkpoints, "No checkpoint found")
         resume = checkpoints[-1]
@@ -266,10 +305,7 @@ def train_worker(args, processor, train, val, provenance, rank, world_size):
         updates = state["updates"]
         initial, before = state["initial_val"], state["adapter_before"]
         if rank == 0:
-            # Roll metrics back to the completed checkpoint if an update was logged after it.
-            lines = [line for line in log.read_text().splitlines()
-                     if json.loads(line)["step"] <= updates]
-            log.write_text("".join(f"{line}\n" for line in lines))
+            restore_history(log, updates)
     else:
         updates = 0
         if rank == 0:
@@ -280,13 +316,16 @@ def train_worker(args, processor, train, val, provenance, rank, world_size):
         dist.barrier()
     if rank == 0:
         print(f"INITIAL_VAL {initial['mean']:.6f}  resumed_at={updates}  "
-              f"gpus={world_size} trainable={sum(value.numel() for value in params.values())}", flush=True)
+              f"gpus={world_size} trainable={sum(value.numel() for value in params.values())} "
+              f"micro_batch={args.micro_batch} update_rows={args.update_rows} "
+              f"gradient_checkpointing={config['gradient_checkpointing']}", flush=True)
     per_epoch = math.ceil(len(train) / args.update_rows)
     total = per_epoch * args.epochs
     if args.stop_after_updates is not None:
         require(updates < args.stop_after_updates, "Checkpoint has already reached --stop-after-updates")
     started = time.monotonic()
     examples, tokens, first_update = 0, 0, updates
+    peaks = peak_memory(world_size)
     model.train()
     with (log.open("a", buffering=1) if rank == 0 else contextlib.nullcontext()) as history:
         for epoch in range(args.epochs):
@@ -315,14 +354,22 @@ def train_worker(args, processor, train, val, provenance, rank, world_size):
                 examples += len(group)
                 tokens += step_tokens
                 elapsed = time.monotonic() - started
+                stop = args.stop_after_updates is not None and updates >= args.stop_after_updates
+                report = updates - first_update <= 2 or updates % args.log_every == 0 or updates == total or stop
                 info = dict(step=updates, epoch=epoch + 1, examples=len(group), tokens=step_tokens,
+                            world_size=world_size, micro_batch=args.micro_batch,
+                            gradient_checkpointing=config["gradient_checkpointing"],
+                            examples_per_second=round(examples / elapsed, 3),
+                            tokens_per_second=round(tokens / elapsed, 1),
                             mean_loss=mean_loss, grad_norm=grad, elapsed=round(elapsed, 2),
                             eta_seconds=round(elapsed * (total - updates) / (updates - first_update), 2))
+                if report:
+                    peaks = peak_memory(world_size)
+                    info["peak_gib_by_rank"] = peaks
                 if rank == 0:
                     history.write(json.dumps(info, allow_nan=False) + "\n")
-                    if updates - first_update <= 2 or updates % args.log_every == 0 or updates == total:
+                    if report:
                         print(f"STEP {updates}/{total} {json.dumps(info)}", flush=True)
-                stop = args.stop_after_updates is not None and updates >= args.stop_after_updates
                 if updates % args.checkpoint_every == 0 or updates == total or stop:
                     if rank == 0:
                         checkpoint(model, optimizer, out, updates, initial, before)
@@ -332,6 +379,7 @@ def train_worker(args, processor, train, val, provenance, rank, world_size):
                     print(f"PAUSED {out}", flush=True)
                     return
 
+    training_seconds = time.monotonic() - started
     if rank != 0:
         return
     after = adapter_digest(model)
@@ -361,7 +409,9 @@ def train_worker(args, processor, train, val, provenance, rank, world_size):
                    torch=str(torch.__version__), transformers=transformers.__version__, peft=peft.__version__,
                    fused_delta_rule=chunk_gated_delta_rule is not None,
                    elapsed_seconds=round(time.monotonic() - started, 2), examples_this_process=examples,
-                   tokens_this_process=tokens)
+                   tokens_this_process=tokens, peak_gib_by_rank=peaks,
+                   examples_per_second=round(examples / training_seconds, 3),
+                   tokens_per_second=round(tokens / training_seconds, 1))
     write_json(done, metrics)
     print(f"TRAIN_OK {out}  val={initial['mean']:.6f}->{final['mean']:.6f}", flush=True)
 
